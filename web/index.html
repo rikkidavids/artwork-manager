@@ -71,7 +71,7 @@
                 <div id="batchMenuPanel" class="batch-menu-panel hidden" role="menu">
                   <button id="batchSelectAllBtn" class="ghost" type="button" role="menuitem">All Shown</button>
                   <button id="batchFindBtn" class="ghost" type="button" role="menuitem">Find Covers</button>
-                  <button id="batchConvertBtn" class="ghost" type="button" role="menuitem">Convert</button>
+                  <button id="batchConvertBtn" class="ghost" type="button" role="menuitem">Convert / Resize</button>
                   <button id="batchMarkGoodBtn" class="ghost" type="button" role="menuitem">Mark Good</button>
                   <button id="batchSkipBtn" class="ghost" type="button" role="menuitem">Skip</button>
                   <button id="batchIgnoreBtn" class="ghost" type="button" role="menuitem">Ignore</button>
@@ -334,6 +334,7 @@
                 <label><input id="settingSaveFolder" name="save_approved_artwork_to_album_folder" type="checkbox"> Save cover.jpg in album folder</label>
                 <label><input id="settingBackupEmbed" name="backup_before_embed" type="checkbox"> Backup files before embed</label>
                 <label><input id="settingWarnLowConfidence" name="warn_low_confidence" type="checkbox"> Ask before approving a cover with a warning</label>
+                <label><input id="settingFlagOversized" name="flag_oversized_artwork" type="checkbox"> Flag covers bigger than the max embedded size, so they can be resized</label>
                 <label><input id="settingDryRun" name="dry_run_embeds" type="checkbox"> Dry run: show what Approve &amp; Embed would do, without changing files</label>
               </div>
             </div>
@@ -481,7 +482,7 @@
           <div><dt><kbd>A</kbd></dt><dd>Approve &amp; embed the selected option</dd></div>
           <div><dt><kbd>R</kbd></dt><dd>Reject the selected option</dd></div>
           <div><dt><kbd>S</kbd></dt><dd>Skip the album</dd></div>
-          <div><dt><kbd>C</kbd></dt><dd>Convert the current artwork</dd></div>
+          <div><dt><kbd>C</kbd></dt><dd>Convert or resize the current cover</dd></div>
           <div><dt><kbd>N</kbd></dt><dd>Next album that needs work</dd></div>
           <div><dt><kbd>/</kbd></dt><dd>Search the queue</dd></div>
           <div><dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>Previous / next option in the cover viewer</dd></div>
