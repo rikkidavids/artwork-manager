@@ -168,6 +168,7 @@ const el = {
   settingBackupEmbed: document.getElementById("settingBackupEmbed"),
   settingWarnLowConfidence: document.getElementById("settingWarnLowConfidence"),
   settingDryRun: document.getElementById("settingDryRun"),
+  settingFlagOversized: document.getElementById("settingFlagOversized"),
   detailFolderCover: document.getElementById("detailFolderCover"),
   settingDeezerEnabled: document.getElementById("settingDeezerEnabled"),
   sourceOrderList: document.getElementById("sourceOrderList"),
@@ -372,11 +373,15 @@ function currentCoverLabel(album, hasReadableCover = false) {
   }
   if (album.status === "missing_artwork") return "Missing embedded artwork";
   if (album.status === "incompatible_artwork") return "Needs conversion";
+  if (album.status === "oversized_artwork") return `${album.size_label || "Cover"} - bigger than needed`;
   if (album.status === "not_square_artwork") return "Not square";
   if (album.status === "needs_review") return album.size_label ? `${album.size_label} below target` : "Below target";
   if (album.status === "no_candidate") return album.size_label || "No matching replacement";
   return "No readable embedded cover";
 }
+
+// Statuses the current cover can be fixed from without a new one.
+const CONVERTIBLE_STATUSES = ["incompatible_artwork", "not_square_artwork", "oversized_artwork"];
 
 function targetSize() {
   return Number(state.settings.preferred_artwork_size || state.settings.scan_min_artwork_size || 1200);
@@ -389,6 +394,7 @@ function summaryLead(album) {
   if (album.bucket === "Review") return `Review - target ${target}`;
   if (album.status === "missing_artwork") return `Missing - target ${target}`;
   if (album.status === "incompatible_artwork") return `Convert - target ${target}`;
+  if (album.status === "oversized_artwork") return `Too big - target ${target}`;
   return `Needs work - target ${target}`;
 }
 
@@ -397,6 +403,7 @@ function nextLabel(album) {
   if (isDoneAlbum(album)) return "No action needed";
   if (album.bucket === "Review") return "Approve or reject";
   if (album.status === "missing_artwork") return "Find a cover";
+  if (album.status === "oversized_artwork") return "Resize current";
   if (["incompatible_artwork", "not_square_artwork"].includes(album.status)) return "Convert or replace";
   if (album.status === "no_candidate") return "Try another search";
   return "Find artwork";
@@ -463,7 +470,7 @@ function updateBatchControls() {
   const picked = state.albums.filter((album) => state.selectedKeys.has(album.album_key));
   const fits = {
     batchFindBtn: picked.filter((a) => a.bucket !== "Done").length,
-    batchConvertBtn: picked.filter((a) => ["incompatible_artwork", "not_square_artwork"].includes(a.status)).length,
+    batchConvertBtn: picked.filter((a) => CONVERTIBLE_STATUSES.includes(a.status)).length,
     batchMarkGoodBtn: picked.filter((a) => a.bucket !== "Done").length,
     batchSkipBtn: picked.filter((a) => a.bucket !== "Done").length,
     batchIgnoreBtn: picked.filter((a) => a.status !== "ignored").length,
@@ -665,6 +672,7 @@ function idleActionMessage(album = selectedAlbum()) {
   if (mode === "review") return "Search again to add cover options.";
   if (album.status === "no_candidate") return "No covers found online. Try Choose Release with different words, paste a link, or use Google Images.";
   if (album.status === "incompatible_artwork") return "This cover only needs converting. Convert Current fixes it in one step.";
+  if (album.status === "oversized_artwork") return `${album.size_label || "This cover"} is bigger than it needs to be. Resize Current scales it down to ${state.settings.max_embedded_artwork_size || targetSize()}px.`;
   if (album.status === "not_square_artwork") return "Convert Current pads this cover to a square, or find a better one.";
   return "Find artwork, then approve the best cover.";
 }
@@ -1176,6 +1184,7 @@ function populateSettings(payload = {}) {
   el.settingBackupEmbed.checked = Boolean(settings.backup_before_embed);
   el.settingWarnLowConfidence.checked = settings.warn_low_confidence !== false;
   el.settingDryRun.checked = Boolean(settings.dry_run_embeds);
+  el.settingFlagOversized.checked = settings.flag_oversized_artwork !== false;
   applySourceOrder(settings.provider_order);
   el.settingDeezerEnabled.checked = Boolean(settings.deezer_enabled);
   el.settingItunesEnabled.checked = Boolean(settings.itunes_enabled);
@@ -1210,6 +1219,7 @@ function readSettingsForm() {
     backup_before_embed: el.settingBackupEmbed.checked,
     warn_low_confidence: el.settingWarnLowConfidence.checked,
     dry_run_embeds: el.settingDryRun.checked,
+    flag_oversized_artwork: el.settingFlagOversized.checked,
     provider_order: currentSourceOrder(),
     deezer_enabled: el.settingDeezerEnabled.checked,
     itunes_enabled: el.settingItunesEnabled.checked,
@@ -1437,7 +1447,8 @@ function updateActionButtons() {
   const showCandidateActions = hasCandidate;
   const showAlbumTools = hasAlbum && (sourceUrl || mode !== "empty");
   const compactCandidate = !hasCandidate && (mode === "empty" || mode === "done");
-  const canConvertCurrent = hasAlbum && ["incompatible_artwork", "not_square_artwork"].includes(album.status);
+  const canConvertCurrent = hasAlbum && CONVERTIBLE_STATUSES.includes(album.status);
+  el.convertCurrentBtn.textContent = album?.status === "oversized_artwork" ? "Resize Current" : "Convert Current";
 
   el.detailPane.classList.remove("mode-empty", "mode-work", "mode-review", "mode-done");
   el.detailPane.classList.add(`mode-${mode}`);

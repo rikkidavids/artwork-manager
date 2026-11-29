@@ -35,8 +35,8 @@ from mutagen.id3 import ID3, APIC, ID3NoHeaderError
 from mutagen.flac import FLAC, Picture
 from mutagen.mp4 import MP4, MP4Cover
 
-WORKER_BUILD = '5.61'
-APP_BUILD = '5.61'
+WORKER_BUILD = '5.62'
+APP_BUILD = '5.62'
 WORKER_API = 5
 MINIMUM_MAC_APP_WORKER_API = 4
 VERSION = f'Artwork Manager NAS Worker {WORKER_BUILD} / app build {APP_BUILD}'
@@ -45,7 +45,7 @@ IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp')
 YEAR_RE = re.compile(r'(19|20)\d{2}')
 UPDATE_HINT = (
     'If this is not the build you expected, Synology is probably still running '
-    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.61 fixes issues found in a full end-to-end test.'
+    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.62 flags covers that are bigger than needed so they can be resized.'
 )
 
 
@@ -879,6 +879,7 @@ def web_default_settings() -> Dict[str, Any]:
         'backup_before_embed': True,
         'dry_run_embeds': False,
         'warn_low_confidence': True,
+        'flag_oversized_artwork': True,
         'max_candidates_per_album': web_int(os.environ.get('AMW_MAX_CANDIDATES_PER_ALBUM') or 5, 5, 1, 25),
         'parallel_provider_workers': web_int(os.environ.get('AMW_PROVIDER_WORKERS') or 2, 2, 1, 4),
         'deezer_enabled': web_bool(os.environ.get('AMW_DEEZER_ENABLED'), True),
@@ -917,6 +918,7 @@ def web_get_settings() -> Dict[str, Any]:
     settings['backup_before_embed'] = web_bool(settings.get('backup_before_embed'), True)
     settings['dry_run_embeds'] = web_bool(settings.get('dry_run_embeds'), False)
     settings['warn_low_confidence'] = web_bool(settings.get('warn_low_confidence'), True)
+    settings['flag_oversized_artwork'] = web_bool(settings.get('flag_oversized_artwork'), True)
     settings['max_candidates_per_album'] = web_int(settings.get('max_candidates_per_album'), 5, 1, 25)
     settings['parallel_provider_workers'] = web_int(settings.get('parallel_provider_workers'), 2, 1, 4)
     settings['deezer_enabled'] = web_bool(settings.get('deezer_enabled'), True)
@@ -946,6 +948,7 @@ def web_save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
         'backup_before_embed',
         'dry_run_embeds',
         'warn_low_confidence',
+        'flag_oversized_artwork',
         'max_candidates_per_album',
         'parallel_provider_workers',
         'deezer_enabled',
@@ -979,6 +982,7 @@ def web_save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
     current['backup_before_embed'] = web_bool(current.get('backup_before_embed'), True)
     current['dry_run_embeds'] = web_bool(current.get('dry_run_embeds'), False)
     current['warn_low_confidence'] = web_bool(current.get('warn_low_confidence'), True)
+    current['flag_oversized_artwork'] = web_bool(current.get('flag_oversized_artwork'), True)
     current['max_candidates_per_album'] = web_int(current.get('max_candidates_per_album'), 5, 1, 25)
     current['parallel_provider_workers'] = web_int(current.get('parallel_provider_workers'), 2, 1, 4)
     current['deezer_enabled'] = web_bool(current.get('deezer_enabled'), True)
@@ -1025,6 +1029,28 @@ def web_effective_artwork_target(settings: Dict[str, Any] | None = None) -> int:
     settings = settings or web_get_settings()
     scan_min = web_int(settings.get('scan_min_artwork_size'), 1000, 200, 5000)
     return web_int(settings.get('preferred_artwork_size') or scan_min, scan_min, 200, 5000)
+
+
+def web_embed_size_limit(settings: Dict[str, Any]) -> int:
+    """Largest cover the app embeds: Max embedded size, or the Preferred size when that's 0."""
+    try:
+        limit = int(settings.get('max_embedded_artwork_size') or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    return limit or web_effective_artwork_target(settings)
+
+
+def web_is_oversized(width: Any, height: Any, settings: Dict[str, Any]) -> bool:
+    """True when the current cover is clearly bigger than the app would embed (e.g. 3000px with a 1200 limit)."""
+    if not web_bool(settings.get('flag_oversized_artwork'), True):
+        return False
+    try:
+        side = max(int(width or 0), int(height or 0))
+    except (TypeError, ValueError):
+        return False
+    limit = web_embed_size_limit(settings)
+    # Same leeway as the 'below target' check, the other way round.
+    return bool(limit and side > limit / target_tolerance(settings.get('target_size_match_mode')))
 
 
 def web_manual_override_status(notes: Dict[str, Any], settings: Dict[str, Any]) -> str:
@@ -1105,6 +1131,8 @@ def web_live_status(status: Any, width: Any, height: Any, settings: Dict[str, An
     tolerance = target_tolerance(settings.get('target_size_match_mode'))
     if not scan_artwork_meets_target_size(w, h, target, tolerance):
         return 'needs_review'
+    if status == 'already_good' and web_is_oversized(w, h, settings):
+        return 'oversized_artwork'
     return status
 
 
@@ -1125,6 +1153,8 @@ def web_live_status_reason(status: str, raw_status: str, width: Any, height: Any
         target = web_effective_artwork_target(settings)
         size = f'{width} x {height}' if width and height else 'current cover'
         return f'{size} is below target {target}'
+    if status == 'oversized_artwork':
+        return f'{width} x {height} is bigger than {web_embed_size_limit(settings)}. Resize Current scales it down.'
     return notes.get('status_reason') or ''
 
 
@@ -1134,7 +1164,7 @@ def web_status_bucket(status: Any) -> str:
         return 'Review'
     if status in DONE_STATUSES:
         return 'Done'
-    if status in {'needs_review', 'missing_artwork', 'not_square_artwork', 'incompatible_artwork', 'no_candidate', 'pending', 'searching', 'rework'}:
+    if status in {'needs_review', 'missing_artwork', 'not_square_artwork', 'incompatible_artwork', 'oversized_artwork', 'no_candidate', 'pending', 'searching', 'rework'}:
         return 'Needs Work'
     return 'Needs Work' if status else 'Needs Work'
 
@@ -1151,6 +1181,7 @@ def web_status_label(status: Any) -> str:
         'needs_review': 'Low Res',
         'no_candidate': 'No Match',
         'not_square_artwork': 'Shape',
+        'oversized_artwork': 'Too Big',
         'pending': 'Pending',
         'rework': 'Rework',
         'reviewed_skipped': 'Skipped',

@@ -30,7 +30,7 @@ def _album(mod, name):
 @pytest.fixture
 def library(nas, make_album):
     mod, music = nas
-    make_album(music, 'Artist/Good One', {'': jpeg((1400, 1400))})
+    make_album(music, 'Artist/Good One', {'': jpeg((1000, 1000))})
     make_album(music, 'Artist/Needs Cover', {'': None})
     _scan(mod)
     return mod, music
