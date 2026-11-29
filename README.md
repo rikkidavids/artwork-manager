@@ -19,6 +19,8 @@ Publishing is automatic: `.github/workflows/docker-image.yml` tests every change
 
 Build 5.62 flags covers that are bigger than needed (for example 3000 x 3000 when the limit is 1200) as **Too Big** in Needs Work. **Resize Current** (or Actions → Convert / Resize for many albums at once) scales them down to the Max embedded size, or the Preferred size when that's 0. Covers marked good by hand are left alone. You can turn this off in Settings → Artwork.
 
+Also: when the album you're on gets finished in Needs Work or Review (by a batch job, Recheck or a rescan), the app now moves to the next album instead of leaving the finished one listed in italics.
+
 Build 5.61 fixes what a full end-to-end test turned up:
 
 - The album you're working on stays selected when it moves to another view. Before, searching an album in Needs Work jumped you to a different album as soon as its covers arrived.

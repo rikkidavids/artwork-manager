@@ -641,6 +641,21 @@ function advanceAfterFinishedAlbum() {
   return false;
 }
 
+// The album being worked on stays listed when it leaves the current view, so
+// the screen doesn't jump mid-task. Once it's finished (Done) in a view that
+// doesn't show finished albums, however it got there (a batch job, Recheck, a
+// rescan), there's nothing left to do with it here: move on to the next album.
+function moveOnFromFinishedKeptAlbum() {
+  if (state.bucket === "All" || state.bucket === "Done" || state.actionActive) return false;
+  const album = state.albums.find((item) => item.album_key === state.selectedKey);
+  if (!album || album.bucket !== "Done" || albumHasJob(album.album_key)) return false;
+  const next = nextActionableKey(album.album_key);
+  state.selectedKey = next || "";
+  state.lastViewKey = ""; // don't keep the finished album on the next refresh
+  state.albums = state.albums.filter((item) => item.album_key !== album.album_key);
+  return true;
+}
+
 function unreachableSourceText(album) {
   const notes = album?.notes || {};
   const names = Array.isArray(notes.last_search_unreachable) ? notes.last_search_unreachable.filter(Boolean) : [];
@@ -1706,7 +1721,7 @@ async function refreshQueue(options = {}) {
     } else if (!state.actionActive) {
       state.preferredNextKey = "";
     }
-    advanceAfterFinishedAlbum();
+    if (!advanceAfterFinishedAlbum()) moveOnFromFinishedKeptAlbum();
     if (queueChanged) renderRows();
     if (queueChanged || previousSelected !== state.selectedKey || force) {
       renderSelected();
