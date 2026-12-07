@@ -222,7 +222,9 @@ async function api(path, options = {}) {
   }
   const payload = await response.json();
   if (!response.ok || payload.ok === false) {
-    throw new Error(payload.error || "Request failed");
+    const error = new Error(payload.error || "Request failed");
+    error.payload = payload;
+    throw error;
   }
   el.unlockPanel.classList.add("hidden");
   return payload;
@@ -863,7 +865,19 @@ function renderBackupList() {
   }
   el.backupList.innerHTML = "";
   const fragment = document.createDocumentFragment();
-  state.backups.forEach((item) => {
+  // Embeds that wrote one cover into several album folders (possible in builds
+  // before 5.63) go first, so they're easy to find and undo.
+  const spread = (item) => (item.album_folders || []).length > 1 && !item.restored_at;
+  const ordered = [...state.backups.filter(spread), ...state.backups.filter((item) => !spread(item))];
+  const spreadCount = ordered.filter(spread).length;
+  if (spreadCount) {
+    const note = document.createElement("p");
+    note.className = "backup-warning";
+    note.textContent = `${spreadCount} past ${spreadCount === 1 ? "embed" : "embeds"} wrote one cover into several album folders. `
+      + "That was a bug in older builds. Restore puts those files back exactly as they were before.";
+    fragment.appendChild(note);
+  }
+  ordered.forEach((item) => {
     const row = document.createElement("article");
     const copy = document.createElement("div");
     const title = document.createElement("strong");
@@ -876,6 +890,12 @@ function renderBackupList() {
       ? `${backupSubtitle(item)} - ${fmt(item.missing_backup_count)} backup file(s) missing`
       : backupSubtitle(item);
     if (item.restored_at) meta.textContent += ` - restored ${formatDateTime(item.restored_at)}`;
+    if (spread(item)) {
+      row.classList.add("spread");
+      const names = item.album_folders.map((path) => path.split("/").slice(-2).join("/"));
+      const shown = names.slice(0, 4).join(", ") + (names.length > 4 ? ` and ${names.length - 4} more` : "");
+      meta.textContent += ` - wrote into ${names.length} album folders: ${shown}`;
+    }
     button.className = "ghost";
     button.type = "button";
     button.textContent = item.restored_at ? "Restore Again" : "Restore";
@@ -892,7 +912,7 @@ async function loadBackupHistory() {
   if (!el.backupList) return;
   el.backupList.innerHTML = '<p class="backup-empty">Loading backups...</p>';
   try {
-    const payload = await api("/api/backups?limit=100");
+    const payload = await api("/api/backups?limit=500");
     state.backups = payload.backups || [];
     state.backupsLoaded = true;
     renderBackupList();
@@ -2200,6 +2220,21 @@ async function startArtworkSearch() {
   }
 }
 
+// Approve and Convert stop when a folder's tracks are tagged as several
+// different albums. Show why, and let the user go ahead if it's really one album.
+async function postAllowingMixedAlbums(path, body) {
+  try {
+    return await api(path, { method: "POST", body: JSON.stringify(body) });
+  } catch (error) {
+    if (!error.payload?.mixed_albums) throw error;
+    if (!window.confirm(`${error.message}\n\nEmbed anyway?`)) {
+      const stopped = new Error("Nothing was changed: the tracks are tagged as different albums.");
+      throw stopped;
+    }
+    return api(path, { method: "POST", body: JSON.stringify({ ...body, allow_mixed_albums: true }) });
+  }
+}
+
 async function approveSelectedCandidate() {
   const album = selectedAlbum();
   const candidate = selectedCandidate();
@@ -2211,10 +2246,7 @@ async function approveSelectedCandidate() {
   el.actionMessage.textContent = state.settings.dry_run_embeds ? "Dry run: checking what would change" : "Embedding artwork on the NAS";
   updateActionButtons();
   try {
-    await api("/api/artwork/approve", {
-      method: "POST",
-      body: JSON.stringify({ album_key: album.album_key, candidate_id: candidate.candidate_id }),
-    });
+    await postAllowingMixedAlbums("/api/artwork/approve", { album_key: album.album_key, candidate_id: candidate.candidate_id });
     await refreshStatus();
     scheduleTick(500);
   } catch (error) {
@@ -2516,10 +2548,7 @@ async function convertCurrentArtwork() {
   el.actionMessage.textContent = "Converting current artwork on the NAS";
   updateActionButtons();
   try {
-    await api("/api/artwork/convert-current", {
-      method: "POST",
-      body: JSON.stringify({ album_key: album.album_key }),
-    });
+    await postAllowingMixedAlbums("/api/artwork/convert-current", { album_key: album.album_key });
     await refreshStatus();
     scheduleTick(500);
   } catch (error) {
