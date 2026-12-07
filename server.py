@@ -35,8 +35,8 @@ from mutagen.id3 import ID3, APIC, ID3NoHeaderError
 from mutagen.flac import FLAC, Picture
 from mutagen.mp4 import MP4, MP4Cover
 
-WORKER_BUILD = '5.62'
-APP_BUILD = '5.62'
+WORKER_BUILD = '5.63'
+APP_BUILD = '5.63'
 WORKER_API = 5
 MINIMUM_MAC_APP_WORKER_API = 4
 VERSION = f'Artwork Manager NAS Worker {WORKER_BUILD} / app build {APP_BUILD}'
@@ -45,7 +45,7 @@ IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp')
 YEAR_RE = re.compile(r'(19|20)\d{2}')
 UPDATE_HINT = (
     'If this is not the build you expected, Synology is probably still running '
-    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.62 flags covers that are bigger than needed so they can be resized.'
+    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.63 makes sure one cover can only ever reach one album.'
 )
 
 
@@ -73,6 +73,7 @@ RECENT_JOBS = deque(maxlen=int(os.environ.get('AMW_RECENT_JOBS') or '50'))
 ACTIVE_JOBS = {}
 # album folder -> kinds of the jobs currently working on it
 ACTIVE_ALBUMS: Dict[str, List[str]] = {}
+JOB_LOCKED_FOLDERS: Dict[str, List[str]] = {}
 # A cover that is already saved can be approved while the same album is still
 # searching for more options; the search then leaves the finished album alone.
 JOBS_ALLOWED_DURING_SEARCH = {'approve-embed'}
@@ -148,14 +149,40 @@ def begin_job(kind: str, payload: Dict[str, Any]) -> Tuple[str, float, str]:
         'duration_seconds': 0.0,
         'ok': None,
     }
+    # Every folder this job may write to: its album, plus every album in a
+    # batch or every folder a restore puts files back into.
+    folders = [album_folder] + [str(safe_path(f)) for f in (payload.get('lock_folders') or []) if f]
+    folders = list(dict.fromkeys(f for f in folders if f))
     with JOB_LOCK:
-        running = ACTIVE_ALBUMS.get(album_folder) or []
-        overlap_ok = bool(running) and kind in JOBS_ALLOWED_DURING_SEARCH and all(k == 'artwork-search' for k in running)
-        if running and not overlap_ok:
-            raise WorkerBusyError(f'Album is already being processed by the NAS worker: {album_folder}')
-        ACTIVE_ALBUMS.setdefault(album_folder, []).append(kind)
+        for folder in folders:
+            for running_folder, running in list(ACTIVE_ALBUMS.items()):
+                if not running or not _job_folders_conflict(kind, folder, running, running_folder):
+                    continue
+                overlap_ok = kind in JOBS_ALLOWED_DURING_SEARCH and all(k in SEARCH_JOB_KINDS for k in running)
+                if not overlap_ok:
+                    raise WorkerBusyError(f'Album is already being processed by the NAS worker: {running_folder}')
+        for folder in folders:
+            ACTIVE_ALBUMS.setdefault(folder, []).append(kind)
+        JOB_LOCKED_FOLDERS[job_id] = folders  # kept out of the record so status replies stay small
         ACTIVE_JOBS[job_id] = record
     return job_id, started_mono, album_folder
+
+
+SEARCH_JOB_KINDS = {'artwork-search', 'batch-artwork-search'}
+
+
+def _job_folders_conflict(kind: str, folder: str, running_kinds: List[str], running_folder: str) -> bool:
+    """Two jobs clash on the same folder, or when one folder is inside the other.
+
+    The library scan registers the library root but only reads files, so for
+    it (and against it) only the exact same folder counts.
+    """
+    a, b = path_resume_key(folder), path_resume_key(running_folder)
+    if a == b:
+        return True
+    if kind == 'scan-library' or 'scan-library' in running_kinds:
+        return False
+    return a.startswith(b.rstrip('/') + '/') or b.startswith(a.rstrip('/') + '/')
 
 
 # Jobs that can be stopped between albums. A stop request is a flag the job
@@ -208,8 +235,7 @@ def finish_job(job_id: str, started_mono: float, ok: bool, result: Dict[str, Any
     }
     with JOB_LOCK:
         record = ACTIVE_JOBS.pop(job_id, None) or {'job_id': job_id}
-        album_folder = record.get('album_folder') or ''
-        if album_folder:
+        for album_folder in JOB_LOCKED_FOLDERS.pop(job_id, None) or ([record.get('album_folder')] if record.get('album_folder') else []):
             kinds = ACTIVE_ALBUMS.get(album_folder) or []
             if record.get('kind') in kinds:
                 kinds.remove(record.get('kind'))
@@ -297,7 +323,7 @@ def status_payload(public: bool = False) -> Dict[str, Any]:
             'POST /api/album/mark-good', 'POST /api/batch/artwork/search', 'POST /api/batch/convert-current',
             'POST /api/batch/mark-good', 'POST /api/batch/skip', 'POST /api/backup/restore',
             'POST /api/maintenance/clean-stale-candidates', 'POST /api/maintenance/repair-queue',
-            'POST /scan-library', 'POST /embed', 'POST /deep-check',
+            'POST /scan-library', 'POST /deep-check',
             'POST /path-check',
         ],
         'update_hint': UPDATE_HINT,
@@ -542,7 +568,8 @@ def parse_folder_identity(folder: Path, library_root: Path) -> Dict[str, str]:
     rel = os.path.relpath(str(folder), str(library_root))
     parts = rel.split(os.sep)
     artist = parts[0] if len(parts) >= 1 and parts[0] != '.' else ''
-    album_part = parts[1] if len(parts) >= 2 else (parts[0] if parts and parts[0] != '.' else '')
+    # The album is the folder itself (Artist/Album, or Artist/Albums/Album).
+    album_part = parts[-1] if len(parts) >= 2 else (parts[0] if parts and parts[0] != '.' else '')
     year = ''
     album = album_part
     match = re.match(r'^\((\d{4})\)\s*-\s*(.+)$', album_part)
@@ -625,27 +652,69 @@ def inspect_album_identity(folder: Path, library_root: Path, music_names: List[s
     }
 
 
-def album_music_relpaths(album_folder: Path) -> List[str]:
-    """Every supported track in an album, relative to the album folder.
+# Folders that hold one disc of a bigger album: CD1, CD 2, Disc 1, Disc 2 - Live,
+# Disk01, DVD, Side A, or just "1" / "02".
+DISC_FOLDER_RE = re.compile(
+    r'^\s*(?:'
+    r'(?:cd|disc|disk|dvd)\s*[-_.#]?\s*\d{1,3}\s*(?:$|[-\u2013:(\[])'   # CD1, Disc 2 - Live, Disk01 (not "CD 100 Hits")
+    r'|(?:cd|disc|disk)\s+(?:one|two|three|four|five|six)\s*(?:$|[-\u2013:(\[])'  # Disc One
+    r'|side\s*[-_.]?\s*[a-h](?![a-z0-9])'                      # Side A
+    r'|\d{1,2}\s*$'                                            # 1, 02
+    r')',
+    re.IGNORECASE,
+)
 
-    Multi-disc albums keep tracks in subfolders (Album/CD1, Album/CD2). Scans,
-    track counts and change detection must see all of them, or an album whose
-    first disc is fine is marked Good while a later disc has no artwork.
+
+def is_disc_folder(name: str) -> bool:
+    return bool(DISC_FOLDER_RE.match(str(name or '')))
+
+
+def _is_music_name(name: str) -> bool:
+    return not name.startswith('._') and str(name).lower().endswith(MUSIC_EXTENSIONS)
+
+
+def album_music_relpaths(album_folder: Path) -> List[str]:
+    """An album's own tracks, relative to the album folder.
+
+    That's the tracks directly in the folder plus those in disc subfolders
+    (Album/CD1, Album/CD2), and nothing else. Any other subfolder is a different
+    album: an artist folder holding album folders must never count as one
+    album, or approving a cover would write it into every album inside.
     """
     out: List[str] = []
-    for root_text, dirs, files in os.walk(album_folder):
-        dirs[:] = sort_names([d for d in dirs if not d.startswith('.') and d != '@eaDir'])
-        for name in sort_names(files):
-            if name.startswith('._') or not str(name).lower().endswith(MUSIC_EXTENSIONS):
-                continue
-            out.append(os.path.relpath(os.path.join(root_text, name), str(album_folder)))
+    try:
+        names = sort_names(os.listdir(album_folder))
+    except OSError:
+        return out
+    for name in names:
+        if (album_folder / name).is_file() and _is_music_name(name):
+            out.append(name)
+    for name in names:
+        if name.startswith('.') or name == '@eaDir' or not is_disc_folder(name):
+            continue
+        disc = album_folder / name
+        if not disc.is_dir():
+            continue
+        try:
+            disc_names = sort_names(os.listdir(disc))
+        except OSError:
+            continue
+        for track in disc_names:
+            if (disc / track).is_file() and _is_music_name(track):
+                out.append(os.path.join(name, track))
     return out
 
 
-def get_album_path(folder: Path, library_root: Path) -> Path:
-    rel = os.path.relpath(str(folder), str(library_root))
-    parts = rel.split(os.sep)
-    return library_root / parts[0] / parts[1] if len(parts) >= 2 else folder
+def album_folder_for(folder: Path, library_root: Path) -> Path:
+    """The album a folder of tracks belongs to: its parent for a disc folder, else itself."""
+    parent = folder.parent
+    try:
+        parent_inside_library = path_resume_key(parent) != path_resume_key(library_root) and parent.is_relative_to(library_root)
+    except Exception:
+        parent_inside_library = False
+    if is_disc_folder(folder.name) and parent_inside_library:
+        return parent
+    return folder
 
 
 def scan_rules_fingerprint(settings: Dict[str, Any]) -> Dict[str, Any]:
@@ -1254,6 +1323,37 @@ def web_existing_album_key_by_path(album_path: Any) -> str:
     return ''
 
 
+# Notes the scan measures afresh each time. Everything else in an album's notes
+# (Mark Good, last approval for Undo, search notes...) is kept across rescans.
+SCAN_MEASURED_NOTES = {'deep_file_check', 'artwork_compatibility', 'album_folder_cover', 'status_reason', 'scan_fingerprint'}
+
+
+def web_merge_scan_with_existing(album_key: str, status: str, notes: Dict[str, Any], width: Any, height: Any) -> Tuple[str, Dict[str, Any]]:
+    """Combine a fresh scan with what the user has already decided about the album."""
+    with db_connect() as conn:
+        row = conn.execute('SELECT status, notes FROM albums WHERE album_key=?', (album_key,)).fetchone()
+    if not row:
+        return status, notes
+    old_status = str(row['status'] or '')
+    old_notes = web_decode_notes(row['notes'])
+    merged = {k: v for k, v in old_notes.items() if k not in SCAN_MEASURED_NOTES}
+    merged.update(notes)
+    if old_status in SCAN_PRESERVED_STATUSES:
+        return old_status, merged  # Ignored / Rework: the scan's verdict doesn't override yours
+    scan_says_fine = status == 'already_good'
+    override = merged.get(MANUAL_STATUS_OVERRIDE_KEY)
+    if not scan_says_fine and isinstance(override, dict) and override.get('status') in DONE_STATUSES:
+        same_cover = not override.get('width') or (override.get('width'), override.get('height')) == (width, height)
+        if same_cover:
+            merged['status_reason'] = 'Marked good by you'
+            return str(override['status']), merged
+        merged.pop(MANUAL_STATUS_OVERRIDE_KEY, None)  # the cover has changed since you marked it
+    if not scan_says_fine and old_status == 'candidate_found' and web_active_candidate_count(album_key):
+        merged['status_reason'] = old_notes.get('status_reason') or 'Options ready to review'
+        return old_status, merged  # covers are still waiting for review
+    return status, merged
+
+
 def web_upsert_album(item: Dict[str, Any]) -> str:
     album_path = str(item.get('album_path') or '')
     album_key = str(item.get('album_key') or '') or web_existing_album_key_by_path(album_path) or web_album_key(album_path)
@@ -1268,6 +1368,7 @@ def web_upsert_album(item: Dict[str, Any]) -> str:
     height = item.get('height')
     width = None if width in (None, '', 'Missing') else int(width)
     height = None if height in (None, '', 'Missing') else int(height)
+    status, notes = web_merge_scan_with_existing(album_key, status, notes, width, height)
     with db_connect() as conn:
         conn.execute(
             '''
@@ -1339,7 +1440,48 @@ def web_apply_scan_result(result: Dict[str, Any]) -> Dict[str, Any]:
         if isinstance(item, dict):
             web_upsert_album(item)
             updated += 1
-    return {'updated_rows': updated, 'counts': web_queue_counts()}
+    removed = web_remove_vanished_albums(result)
+    return {'updated_rows': updated, 'removed_albums': removed, 'counts': web_queue_counts()}
+
+
+def web_remove_vanished_albums(result: Dict[str, Any]) -> Dict[str, Any]:
+    """After a full scan, drop albums whose folder is gone or is no longer an album.
+
+    Older builds could list a folder holding several albums (Artist/Albums, or
+    an artist folder with a loose track) as one album. Those entries, and
+    albums deleted or moved on disk, are removed along with their downloaded
+    options. History is kept. If a large part of the library seems to have
+    vanished (say the music share isn't mounted) nothing is removed.
+    """
+    seen = result.get('seen_album_paths')
+    if not result.get('complete') or not isinstance(seen, list) or not seen:
+        return {'removed': 0, 'skipped': 'scan did not cover the whole library'}
+    seen_keys = set(str(p) for p in seen)
+    root = str(result.get('library_root') or '')
+    root_key = path_resume_key(root) if root else ''
+    with db_connect() as conn:
+        rows = conn.execute('SELECT album_key, album_path, artist, album FROM albums').fetchall()
+    gone = []
+    for row in rows:
+        path = str(row['album_path'] or '')
+        key = path_resume_key(path)
+        if root_key and not (key == root_key or key.startswith(root_key.rstrip('/') + '/')):
+            continue  # outside the scanned library; leave it alone
+        if key not in seen_keys:
+            gone.append(row)
+    if not gone:
+        return {'removed': 0}
+    if len(gone) > 20 and len(gone) > len(rows) * 0.25:
+        return {'removed': 0, 'skipped': f'{len(gone)} of {len(rows)} albums were not found; '
+                'not removing them in case the music folder is only partly available'}
+    names = []
+    for row in gone:
+        web_delete_album_candidates(row['album_key'], include_rejected=True)
+        with db_connect() as conn:
+            conn.execute('DELETE FROM albums WHERE album_key=?', (row['album_key'],))
+        names.append(f"{row['artist'] or ''} - {row['album'] or ''} ({row['album_path']})")
+    web_add_history('', 'web_remove_vanished_albums', {'removed': len(gone), 'albums': names[:200]})
+    return {'removed': len(gone), 'albums': names[:50]}
 
 
 def web_block_if_busy(action: str) -> None:
@@ -1402,7 +1544,7 @@ HISTORY_KINDS = {
     'searches': ('web_artwork_search', 'web_manual_import', 'web_release_import'),
     'reviews': ('web_reject_candidate', 'web_reject_all_candidates', 'web_skip_album', 'web_mark_good',
                 'web_ignore_album', 'web_rework_album', 'web_recheck_album'),
-    'maintenance': ('web_repair_queue', 'web_cleanup_stale_candidates', 'web_storage_cleanup'),
+    'maintenance': ('web_repair_queue', 'web_cleanup_stale_candidates', 'web_storage_cleanup', 'web_remove_vanished_albums'),
 }
 
 
@@ -1451,6 +1593,8 @@ def web_history_summary(action: str, data: Dict[str, Any]) -> Tuple[str, str]:
         return 'Repaired queue', ''
     if action == 'web_cleanup_stale_candidates':
         return 'Cleaned stale options', _plural(data.get('removed'), 'option') + ' removed'
+    if action == 'web_remove_vanished_albums':
+        return 'Removed albums no longer found', _plural(data.get('removed'), 'album') + ' removed from the queue after a scan'
     if action == 'web_storage_cleanup':
         freed = int(data.get('freed_bytes') or 0)
         return 'Cleared storage', f"{_plural(data.get('removed_files'), 'file')}, {freed / (1024 * 1024):.1f} MB freed"
@@ -2149,6 +2293,20 @@ def web_album_label_for_backup(row: sqlite3.Row, payload: Dict[str, Any]) -> str
     return Path(folder).name if folder else 'Unknown album'
 
 
+def web_album_folders_touched(file_paths: List[str]) -> List[str]:
+    """Album folders a set of written files belong to (disc folders count as their album)."""
+    folders = set()
+    for value in file_paths:
+        try:
+            parent = Path(str(value)).parent
+        except Exception:
+            continue
+        if is_disc_folder(parent.name):
+            parent = parent.parent
+        folders.add(str(parent))
+    return sorted(folders)
+
+
 def web_list_backup_history(album_key: str = '', limit: Any = 100) -> Dict[str, Any]:
     try:
         limit_int = max(1, min(int(limit or 100), 500))
@@ -2214,8 +2372,11 @@ def web_list_backup_history(album_key: str = '', limit: Any = 100) -> Dict[str, 
             'backup_dir': backup_dir,
             'restorable': bool(backups and missing == 0),
             'restored_at': restored_at.get(int(row['id']), ''),
+            # Older builds could write one cover into several albums at once.
+            'album_folders': web_album_folders_touched([b.get('file') or '' for b in backups]),
         })
-    return {'ok': True, 'backups': items, 'count': len(items)}
+    spread = sum(1 for item in items if len(item['album_folders']) > 1 and not item['restored_at'])
+    return {'ok': True, 'backups': items, 'count': len(items), 'spread_count': spread}
 
 
 def safe_backup_path(value: str) -> Path:
@@ -2333,8 +2494,23 @@ def web_restore_backup_history(history_id: Any, job_id: str = '') -> Dict[str, A
         'status': status,
         'reason': reason,
     })
+    # A restore can put back files in other albums' folders (older builds wrote
+    # one cover into several albums). Recheck those albums so the queue matches.
+    rechecked = 0
+    touched = set(path_resume_key(p) for p in web_album_folders_touched([b.get('file') or '' for b in backups]))
+    if touched:
+        with db_connect() as conn:
+            rows = conn.execute('SELECT album_key, album_path FROM albums').fetchall()
+        for other in rows:
+            if other['album_key'] != album_key and path_resume_key(other['album_path']) in touched:
+                try:
+                    web_recheck_album(other['album_key'])
+                    rechecked += 1
+                except Exception:
+                    pass
     return {
         'ok': bool(restored and not failed),
+        'rechecked_albums': rechecked,
         'restored': restored,
         'failed': failed,
         'current_backups': current_backups,
@@ -2359,6 +2535,7 @@ def start_web_restore_backup(payload: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError('Backup history entry does not include an album folder')
     job_id, started_mono, _album_folder = begin_job('restore-backup', {
         'album_folder': album_folder,
+        'lock_folders': web_album_folders_touched([b.get('file') or '' for b in web_backup_items_from_payload(payload_data)]),
         'album_key': album_key,
         'artist': (album or {}).get('artist') or '',
         'album': (album or {}).get('album') or '',
@@ -4085,6 +4262,7 @@ def web_convert_current_artwork(album_key: str, job_id: str = '') -> Dict[str, A
     result = embed_album_job({
         'album_folder': str(folder),
         'album_key': album_key,
+        'keep_each_files_own_cover': True,
         'image_b64': base64.b64encode(image_bytes).decode('ascii'),
         'backup': bool(settings.get('backup_before_embed')),
         'save_folder_cover': bool(settings.get('save_approved_artwork_to_album_folder')),
@@ -4147,11 +4325,58 @@ def web_convert_current_artwork(album_key: str, job_id: str = '') -> Dict[str, A
     }
 
 
+DISC_SUFFIX_RE = re.compile(r'[\(\[][^\)\]]*[\)\]]|\b(?:cd|disc|disk)\s*\d+\b', re.IGNORECASE)
+
+
+def web_album_tag_groups(album_folder: Path) -> List[Tuple[str, int]]:
+    """How the tracks about to be written are tagged, as (album name, track count), biggest first."""
+    counts: Dict[str, int] = {}
+    shown: Dict[str, str] = {}
+    for path in iter_music_files(album_folder):
+        names = read_track_metadata(path).get('album') or []
+        raw = str(names[0]).strip() if names else ''
+        key = normalize_for_match(DISC_SUFFIX_RE.sub(' ', raw))
+        if not key:
+            continue
+        counts[key] = counts.get(key, 0) + 1
+        shown.setdefault(key, raw)
+    return sorted(((shown[k], n) for k, n in counts.items()), key=lambda item: -item[1])
+
+
+class MixedAlbumsError(ValueError):
+    pass
+
+
+def web_check_single_album(album: Dict[str, Any], payload: Dict[str, Any] | None = None) -> None:
+    """Refuse to write one cover into tracks tagged as two or more different albums.
+
+    The folder rules already keep albums apart; this catches a folder that
+    still mixes albums (copied in together, or an odd layout). Disc and
+    edition suffixes like "(Disc 2)" or "[Deluxe]" are ignored. The user can
+    override it for a folder they know is one album.
+    """
+    if web_bool((payload or {}).get('allow_mixed_albums'), False):
+        return
+    folder = safe_path(album.get('album_path') or '')
+    if not folder.is_dir():
+        return
+    groups = web_album_tag_groups(folder)
+    if len(groups) >= 2 and groups[1][1] >= 2:
+        names = ', '.join(f'"{name}" ({count} tracks)' for name, count in groups[:4])
+        more = f' and {len(groups) - 4} more' if len(groups) > 4 else ''
+        raise MixedAlbumsError(
+            f'Stopped: the tracks in this folder are tagged as {len(groups)} different albums: {names}{more}. '
+            'One cover would be written into all of them, so nothing was changed. '
+            'If this really is one album, you can embed anyway.'
+        )
+
+
 def start_web_convert_current(payload: Dict[str, Any]) -> Dict[str, Any]:
     album_key = str(payload.get('album_key') or '').strip()
     album = web_get_album(album_key)
     if not album:
         raise ValueError('Album not found')
+    web_check_single_album(album, payload)
     job_id, started_mono, _album_folder = begin_job('convert-current', {
         'album_folder': album.get('album_path') or '',
         'album_key': album_key,
@@ -4176,6 +4401,7 @@ def start_web_approve(payload: Dict[str, Any]) -> Dict[str, Any]:
     album = web_get_album(album_key)
     if not album:
         raise ValueError('Album not found')
+    web_check_single_album(album, payload)
     job_id, started_mono, _album_folder = begin_job('approve-embed', {
         'album_folder': album.get('album_path') or '',
         'album_key': album_key,
@@ -4259,6 +4485,9 @@ def web_album_simple_action(album_key: str, status: str, reason: str, action: st
         updates[MANUAL_STATUS_OVERRIDE_KEY] = {
             'status': status,
             'target_size': web_effective_artwork_target(settings),
+            # The cover you looked at; if it changes, the album is checked again.
+            'width': album.get('width'),
+            'height': album.get('height'),
             'created_at': now(),
         }
         reason = reason.rstrip('.')
@@ -4309,9 +4538,12 @@ def web_rework_album(album_key: str) -> Dict[str, Any]:
     return {'ok': True, 'removed_options': removed, 'album': web_get_album(album_key)}
 
 
-def web_batch_album_action(payload: Dict[str, Any], action) -> Dict[str, Any]:
+def web_batch_album_action(payload: Dict[str, Any], action, kind: str = '') -> Dict[str, Any]:
     album_keys = web_payload_album_keys(payload)
     web_block_if_busy('batch album action')
+    if kind:
+        albums, _missing = web_albums_for_keys(album_keys)
+        album_keys = [a['album_key'] for a in web_batch_filter(kind, albums)[0]]
     updated = 0
     failed: List[Dict[str, str]] = []
     for album_key in album_keys:
@@ -4365,14 +4597,41 @@ def web_batch_label(prefix: str, album: Dict[str, Any], index: int, total: int) 
     return f'{prefix} {index}/{total}: {name}'
 
 
+CONVERTIBLE_STATUSES = ('incompatible_artwork', 'not_square_artwork', 'oversized_artwork')
+
+
+def web_batch_applies(action: str, album: Dict[str, Any]) -> bool:
+    """Which ticked albums a batch action is for (matches the counts in the Actions menu)."""
+    bucket = str(album.get('bucket') or '')
+    status = str(album.get('status') or '')
+    if action in ('search', 'mark_good', 'skip'):
+        return bucket != 'Done'
+    if action == 'convert':
+        return status in CONVERTIBLE_STATUSES
+    if action == 'rework':
+        return bucket == 'Done'
+    if action == 'ignore':
+        return status != 'ignored'
+    return True
+
+
+def web_batch_filter(action: str, albums: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], int]:
+    kept = [a for a in albums if web_batch_applies(action, a)]
+    if not kept:
+        raise ValueError('None of the selected albums need that action.')
+    return kept, len(albums) - len(kept)
+
+
 def start_web_batch_artwork_search(payload: Dict[str, Any]) -> Dict[str, Any]:
     album_keys = web_payload_album_keys(payload)
     albums, missing = web_albums_for_keys(album_keys)
+    albums, not_applicable = web_batch_filter('search', albums)
     web_block_if_busy('batch artwork search')
     total = len(albums)
     first = albums[0]
     job_id, started_mono, _album_folder = begin_job('batch-artwork-search', {
         'album_folder': first.get('album_path') or '',
+        'lock_folders': [a.get('album_path') or '' for a in albums],
         'album_key': first.get('album_key') or '',
         'artist': 'Selected albums',
         'album': f'{total} artwork searches',
@@ -4419,17 +4678,19 @@ def start_web_batch_artwork_search(payload: Dict[str, Any]) -> Dict[str, Any]:
             })
 
     threading.Thread(target=worker, name=f'ArtworkManagerBatchSearch-{job_id}', daemon=True).start()
-    return {'ok': True, 'job_id': job_id, 'total': total, 'missing_album_keys': missing, 'message': f'Artwork search started for {total} selected album(s).'}
+    return {'ok': True, 'job_id': job_id, 'total': total, 'skipped': not_applicable, 'missing_album_keys': missing, 'message': f'Artwork search started for {total} selected album(s).'}
 
 
 def start_web_batch_convert_current(payload: Dict[str, Any]) -> Dict[str, Any]:
     album_keys = web_payload_album_keys(payload)
     albums, missing = web_albums_for_keys(album_keys)
+    albums, not_applicable = web_batch_filter('convert', albums)
     web_block_if_busy('batch convert current artwork')
     total = len(albums)
     first = albums[0]
     job_id, started_mono, _album_folder = begin_job('batch-convert-current', {
         'album_folder': first.get('album_path') or '',
+        'lock_folders': [a.get('album_path') or '' for a in albums],
         'album_key': first.get('album_key') or '',
         'artist': 'Selected albums',
         'album': f'{total} current cover conversions',
@@ -4445,6 +4706,7 @@ def start_web_batch_convert_current(payload: Dict[str, Any]) -> Dict[str, Any]:
                     break
                 update_job(job_id, label=web_batch_label('Converting', album, index, total), checked=checked, total=total)
                 try:
+                    web_check_single_album(album)  # mixed folders are skipped and listed as failed
                     result = web_convert_current_artwork(str(album.get('album_key') or ''), job_id=job_id)
                     if result.get('ok') or result.get('status'):
                         changed += 1
@@ -4470,12 +4732,16 @@ def start_web_batch_convert_current(payload: Dict[str, Any]) -> Dict[str, Any]:
             })
 
     threading.Thread(target=worker, name=f'ArtworkManagerBatchConvert-{job_id}', daemon=True).start()
-    return {'ok': True, 'job_id': job_id, 'total': total, 'missing_album_keys': missing, 'message': f'Convert current artwork started for {total} selected album(s).'}
+    return {'ok': True, 'job_id': job_id, 'total': total, 'missing_album_keys': missing, 'skipped': not_applicable, 'message': f'Convert current artwork started for {total} selected album(s).'}
 
 
 def web_batch_album_simple_action(payload: Dict[str, Any], status: str, reason: str, action: str) -> Dict[str, Any]:
     album_keys = web_payload_album_keys(payload)
     web_block_if_busy('batch album action')
+    kind = {'web_batch_mark_good': 'mark_good', 'web_batch_skip': 'skip', 'web_mark_good': 'mark_good', 'web_skip_album': 'skip'}.get(action, '')
+    if kind:
+        albums, _missing = web_albums_for_keys(album_keys)
+        album_keys = [a['album_key'] for a in web_batch_filter(kind, albums)[0]]
     updated = 0
     failed: List[Dict[str, str]] = []
     for album_key in album_keys:
@@ -4662,15 +4928,30 @@ def album_folder_cover_status(album_path: Path, target_size: int, folder_files: 
     return {'ok': True, 'issue': '', 'path': str(existing), 'dimensions': dims}
 
 
+def web_folder_holds_other_albums(folder: Path) -> bool:
+    """True when a non-disc subfolder of this folder contains music (it's another album)."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return False
+    for name in names:
+        sub = folder / name
+        if name.startswith('.') or name == '@eaDir' or is_disc_folder(name) or not sub.is_dir():
+            continue
+        for _root, _dirs, files in os.walk(sub):
+            if any(_is_music_name(f) for f in files):
+                return True
+    return False
+
+
 def iter_music_files(album_folder: Path):
-    for root, dirs, files in os.walk(album_folder):
-        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d != '@eaDir')
-        for fn in sorted(files):
-            # Skip macOS AppleDouble sidecars (._01.flac) left on shared volumes.
-            if fn.startswith('._'):
-                continue
-            if fn.lower().endswith(MUSIC_EXTENSIONS):
-                yield Path(root) / fn
+    """The tracks an album's cover is written to: its own tracks and disc folders only.
+
+    This used to walk every subfolder, so an 'album' that was really an artist
+    folder (or Artist/Albums) had one cover written into all the albums inside.
+    """
+    for rel in album_music_relpaths(album_folder):
+        yield album_folder / rel
 
 
 def image_dimensions_from_bytes(data: bytes):
@@ -4872,8 +5153,31 @@ def embed_album_job(payload: Dict[str, Any]) -> Dict[str, Any]:
     backup = bool(payload.get('backup'))
     save_folder = bool(payload.get('save_folder_cover'))
     album_key = payload.get('album_key') or str(album_folder)
+    # Convert/Resize keeps each track's own picture (discs or tracks can carry
+    # different art); the album cover is only used for tracks that have none.
+    keep_own = bool(payload.get('keep_each_files_own_cover'))
     prepared, mime = prepare_jpeg_bytes_from_bytes(source, max_size=max_size, make_square=make_square)
     dims = image_dimensions_from_bytes(prepared) or (None, None)
+    prepared_by_digest: Dict[str, Tuple[bytes, str]] = {}
+
+    def picture_for(fp: Path) -> Tuple[bytes, str]:
+        if not keep_own:
+            return prepared, mime
+        own = b''
+        try:
+            for art in embedded_artwork(fp):
+                if art.get('bytes'):
+                    own = art['bytes']
+                    break
+        except Exception:
+            own = b''
+        if not own:
+            return prepared, mime
+        digest = hashlib.sha1(own).hexdigest()
+        if digest not in prepared_by_digest:
+            prepared_by_digest[digest] = prepare_jpeg_bytes_from_bytes(own, max_size=max_size, make_square=make_square)
+        return prepared_by_digest[digest]
+
     files = list(iter_music_files(album_folder))
     backups = []
     failed = []
@@ -4890,11 +5194,17 @@ def embed_album_job(payload: Dict[str, Any]) -> Dict[str, Any]:
             try:
                 if backup:
                     backups.append({'file': str(fp), 'backup': backup_file(fp, album_key, album_folder=album_folder, stamp=stamp)})
-                if embed_file(fp, prepared, mime):
+                picture, picture_mime = picture_for(fp)
+                if embed_file(fp, picture, picture_mime):
                     updated += 1
             except Exception as exc:
                 failed.append({'file': str(fp), 'error': str(exc)})
     album_artwork_copy = ''
+    if save_folder and web_folder_holds_other_albums(album_folder):
+        # Writing cover.jpg here would show this album's cover for the albums
+        # in its subfolders (and as the artist picture in some players).
+        save_folder = False
+        album_artwork_copy = 'skipped: this folder also holds other albums'
     if save_folder:
         try:
             album_artwork_copy = save_cover(album_folder, source, max_size=max_size, make_square=make_square)
@@ -5065,7 +5375,7 @@ def analyze_scan_album(
     identity['notes'] = notes
     artist = str(identity.get('artist') or '')
     album = str(identity.get('album') or '')
-    album_path = get_album_path(folder, library_root)
+    album_path = folder  # the scan passes the album folder itself
 
     album_low = False
     album_incompatible = False
@@ -5267,6 +5577,7 @@ def scan_library_job(payload: Dict[str, Any], job_id: str = '') -> Dict[str, Any
 
     pending = set()
     stopped = False
+    limited = False
     publish_progress('starting', force=True)
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         for root_text, dirs, files in os.walk(library_root):
@@ -5281,13 +5592,13 @@ def scan_library_job(payload: Dict[str, Any], job_id: str = '') -> Dict[str, Any
             if not music:
                 continue
             folder = Path(root_text)
-            album_path = get_album_path(folder, library_root)
+            album_path = album_folder_for(folder, library_root)
             album_path_key = path_resume_key(album_path)
             if album_path_key in submitted_paths:
                 continue
             submitted_paths.add(album_path_key)
-            if dirs or path_resume_key(folder) != album_path_key:
-                # Disc subfolders: treat the whole album folder as one unit.
+            if path_resume_key(folder) != album_path_key or any(is_disc_folder(d) for d in dirs):
+                # Disc subfolders: treat the album folder and its discs as one unit.
                 # Plain single-folder albums skip this, so their saved
                 # fingerprints stay identical and they are not rescanned.
                 try:
@@ -5298,6 +5609,7 @@ def scan_library_job(payload: Dict[str, Any], job_id: str = '') -> Dict[str, Any
                 if album_music:
                     folder, music, files = album_path, album_music, album_files
             if max_albums and processed >= max_albums:
+                limited = True
                 break
             processed += 1
             current_album_path = str(album_path)
@@ -5347,6 +5659,10 @@ def scan_library_job(payload: Dict[str, Any], job_id: str = '') -> Dict[str, Any
         'skipped_unchanged': skipped,
         'fingerprints_backfilled': backfilled,
         'stopped': stopped,
+        # Every album folder found, so albums that no longer exist can be
+        # removed from the queue. Only trusted when the whole library was walked.
+        'complete': not stopped and not limited,
+        'seen_album_paths': sorted(submitted_paths),
         'albums': albums,
         'fingerprint_updates': fingerprint_updates,
         'worker_build': WORKER_BUILD,
@@ -5719,10 +6035,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, web_rework_album(str(payload.get('album_key') or '').strip()))
                 return
             if route == '/api/batch/ignore':
-                self._send(200, web_batch_album_action(payload, web_ignore_album))
+                self._send(200, web_batch_album_action(payload, web_ignore_album, 'ignore'))
                 return
             if route == '/api/batch/rework':
-                self._send(200, web_batch_album_action(payload, web_rework_album))
+                self._send(200, web_batch_album_action(payload, web_rework_album, 'rework'))
                 return
             if route == '/api/album/mark-good':
                 album_key = str(payload.get('album_key') or '').strip()
@@ -5760,15 +6076,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {'ok': True, 'result': result, 'worker': worker})
                 return
             if route == '/embed':
-                job_id, started_mono, _album = begin_job('embed', payload)
-                result = embed_album_job(payload)
-                worker = finish_job(job_id, started_mono, True, result=result)
-                result['remote_worker'] = True
-                result['remote_worker_job_id'] = job_id
-                result['remote_worker_build'] = WORKER_BUILD
-                result['remote_worker_api'] = WORKER_API
-                result['remote_worker_duration_seconds'] = worker.get('duration_seconds')
-                self._send(200, {'ok': True, 'result': result, 'worker': worker})
+                # Retired: the old Mac app sent any folder here and the cover was
+                # written into everything below it, with none of the web app's
+                # checks. All embedding now goes through the web app.
+                self._send(410, {'ok': False, 'error': 'The Mac app embed endpoint has been retired. Use the web app.',
+                                 'worker_build': WORKER_BUILD, 'api': WORKER_API, 'worker_api': WORKER_API})
                 return
             if route == '/deep-check':
                 job_id, started_mono, album_folder = begin_job('deep-check', payload)
@@ -5784,7 +6096,8 @@ class Handler(BaseHTTPRequestHandler):
             # Something the user can fix (a bad link, an album that's gone): not a server fault.
             if job_id:
                 finish_job(job_id, started_mono, False, error=str(exc))
-            self._send(400, {'ok': False, 'error': str(exc), 'worker_build': WORKER_BUILD, 'api': WORKER_API, 'worker_api': WORKER_API})
+            self._send(400, {'ok': False, 'error': str(exc), 'mixed_albums': isinstance(exc, MixedAlbumsError),
+                             'worker_build': WORKER_BUILD, 'api': WORKER_API, 'worker_api': WORKER_API})
         except Exception as exc:
             if job_id:
                 finish_job(job_id, started_mono, False, error=str(exc))

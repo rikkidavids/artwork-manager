@@ -2948,3 +2948,14 @@ kbd {
 /* The options strip is only as tall as its thumbnails (it was inheriting the
    cover panels' minimum height, leaving a big gap on phones). */
 #optionsPanel { min-height: 0; }
+
+/* Settings > Safety: embeds that touched several albums (older builds) */
+.backup-warning {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-weight: 600;
+}
+.backup-row.spread { border-left: 3px solid var(--amber); padding-left: 9px; }

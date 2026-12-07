@@ -2,7 +2,7 @@
 
 NAS-local Docker app for Artwork Manager. It now includes the worker API plus the first browser UI, so scans and queue storage can run directly on the NAS without the Mac desktop app crawling folders over SMB/VPN.
 
-Current worker build: **5.62**
+Current worker build: **5.63**
 Worker API: **5**
 
 ## Why This Repo Exists
@@ -16,6 +16,19 @@ ghcr.io/rikkidavids/artwork-manager-nas-worker:latest
 Synology Container Manager can then update the worker like a normal container image. GitHub builds the image; the NAS only pulls and restarts it.
 
 Publishing is automatic: `.github/workflows/docker-image.yml` tests every change and publishes a new image whenever `main` changes. See [Updates](#updates) for how it reaches the NAS.
+
+Build 5.63 is a safety release. One cover can now only ever reach one album:
+
+- **Albums are the folders that hold the tracks.** Older builds (and the Mac app) assumed every album sat exactly at Artist/Album. Music anywhere else (Artist/Albums/Album, or a loose track in an artist folder) made the whole folder above count as one album, and approving a cover wrote it into every album inside. Disc folders (CD1, Disc 2 - Live, Side A) still belong to their album.
+- **A safety check before every write.** If a folder's tracks are tagged as two or more different albums, Approve and Convert stop and say so. You can still embed anyway if it really is one album. Batch Convert skips such folders.
+- **Convert / Resize keeps each track's own picture.** Discs with different art keep their art.
+- **cover.jpg** is not written into a folder that also holds other albums.
+- **Settings → Safety** lists any past embed that wrote into several album folders first, with a warning. Restore puts those files back exactly as they were before (if backups were on) and rechecks every album involved.
+- After a full scan, albums whose folder is gone, or is no longer an album, are removed from the queue. If a large part of the library seems missing (for example the share isn't mounted), nothing is removed.
+- **Rescans keep your choices:** Mark Good (until the cover changes), covers waiting for review, and Undo Last Embed.
+- **Batch actions only touch the albums they apply to,** matching the counts in the Actions menu.
+- **Jobs lock every album they write to**, including each album in a batch and folders inside other folders.
+- The old Mac app embed endpoint is retired.
 
 Build 5.62 flags covers that are bigger than needed (for example 3000 x 3000 when the limit is 1200) as **Too Big** in Needs Work. **Resize Current** (or Actions → Convert / Resize for many albums at once) scales them down to the Max embedded size, or the Preferred size when that's 0. Covers marked good by hand are left alone. You can turn this off in Settings → Artwork.
 
@@ -190,7 +203,7 @@ http://YOUR-NAS-IP:8765/app/
 Open the plain worker status at `http://YOUR-NAS-IP:8765/` without a browser UI check. You should see:
 
 ```text
-worker_build: "5.62"
+worker_build: "5.63"
 api: 5
 ```
 

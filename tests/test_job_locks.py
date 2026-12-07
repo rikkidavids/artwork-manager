@@ -36,3 +36,24 @@ def test_search_cannot_start_while_approving(nas):
     with pytest.raises(mod.WorkerBusyError):
         mod.begin_job('artwork-search', payload)
     mod.finish_job(approve_id, t0, True)
+
+
+def test_batch_locks_every_album_and_nested_folders_clash(nas):
+    mod, music = nas
+    a, b, c = (str(music / n) for n in ('A/One', 'A/Two', 'A/Three'))
+    for f in (a, b, c):
+        __import__('os').makedirs(f, exist_ok=True)
+    job, mono, _ = mod.begin_job('batch-convert-current', {'album_folder': a, 'lock_folders': [a, b, c]})
+    try:
+        import pytest
+        with pytest.raises(mod.WorkerBusyError):
+            mod.begin_job('approve-embed', {'album_folder': c})
+        with pytest.raises(mod.WorkerBusyError):
+            mod.begin_job('restore-backup', {'album_folder': str(music / 'A')})  # contains the batch's albums
+        ok, mono2, _ = mod.begin_job('scan-library', {'album_folder': str(music)})  # scans only read
+        mod.finish_job(ok, mono2, True)
+    finally:
+        mod.finish_job(job, mono, True)
+    again, mono3, _ = mod.begin_job('approve-embed', {'album_folder': c})
+    mod.finish_job(again, mono3, True)
+    assert not mod.ACTIVE_ALBUMS and not mod.JOB_LOCKED_FOLDERS
