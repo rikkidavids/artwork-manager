@@ -178,6 +178,13 @@ const el = {
   settingDiscogsToken: document.getElementById("settingDiscogsToken"),
   settingDiscogsTokenStatus: document.getElementById("settingDiscogsTokenStatus"),
   settingDiscogsTokenClear: document.getElementById("settingDiscogsTokenClear"),
+  settingBandcampEnabled: document.getElementById("settingBandcampEnabled"),
+  settingFanartEnabled: document.getElementById("settingFanartEnabled"),
+  settingLastfmEnabled: document.getElementById("settingLastfmEnabled"),
+  settingFanartKey: document.getElementById("settingFanartKey"),
+  settingLastfmKey: document.getElementById("settingLastfmKey"),
+  settingFanartKeyClear: document.getElementById("settingFanartKeyClear"),
+  settingLastfmKeyClear: document.getElementById("settingLastfmKeyClear"),
   actionsPanel: document.getElementById("actionsPanel"),
   tokenWarning: document.getElementById("tokenWarning"),
   tokenWarningText: document.getElementById("tokenWarningText"),
@@ -1257,6 +1264,18 @@ function populateSettings(payload = {}) {
   el.settingItunesEnabled.checked = Boolean(settings.itunes_enabled);
   el.settingMusicbrainzEnabled.checked = Boolean(settings.musicbrainz_enabled);
   el.settingDiscogsEnabled.checked = Boolean(settings.discogs_enabled);
+  el.settingBandcampEnabled.checked = settings.bandcamp_enabled !== false;
+  el.settingFanartEnabled.checked = settings.fanart_enabled !== false;
+  el.settingLastfmEnabled.checked = settings.lastfm_enabled !== false;
+  for (const [input, isSet, name] of [
+    [el.settingFanartKey, settings.fanart_api_key_set, "fanart.tv"],
+    [el.settingLastfmKey, settings.lastfm_api_key_set, "Last.fm"],
+  ]) {
+    input.value = "";
+    input.placeholder = isSet ? "Saved - paste a new key to replace it" : `Not set - ${name} is skipped`;
+  }
+  el.settingFanartKeyClear.checked = false;
+  el.settingLastfmKeyClear.checked = false;
   // The server never sends the token back; only whether one is saved.
   el.settingDiscogsToken.value = "";
   el.settingDiscogsToken.placeholder = settings.discogs_token_set
@@ -1294,6 +1313,13 @@ function readSettingsForm() {
     discogs_enabled: el.settingDiscogsEnabled.checked,
     discogs_token: el.settingDiscogsToken.value.trim(),
     discogs_token_clear: el.settingDiscogsTokenClear.checked,
+    bandcamp_enabled: el.settingBandcampEnabled.checked,
+    fanart_enabled: el.settingFanartEnabled.checked,
+    lastfm_enabled: el.settingLastfmEnabled.checked,
+    fanart_api_key: el.settingFanartKey.value.trim(),
+    fanart_api_key_clear: el.settingFanartKeyClear.checked,
+    lastfm_api_key: el.settingLastfmKey.value.trim(),
+    lastfm_api_key_clear: el.settingLastfmKeyClear.checked,
     max_candidates_per_album: Number(el.settingMaxCandidates.value || 5),
     parallel_provider_workers: Number(el.settingProviderWorkers.value || 2),
   };
@@ -2354,7 +2380,7 @@ function setupSourceOrder() {
   }
   syncSourceOrderButtons();
   document.getElementById("resetSourceOrderBtn")?.addEventListener("click", () => {
-    applySourceOrder(["deezer", "itunes", "musicbrainz", "discogs"]);
+    applySourceOrder(["deezer", "itunes", "bandcamp", "musicbrainz", "fanart", "discogs", "lastfm"]);
     setSettingsDirty(true);
   });
 }

@@ -16,6 +16,7 @@ class _Resp:
 
 def _search(mod, monkeypatch, fake_get):
     monkeypatch.setattr(requests.Session, 'get', lambda self, url, **kw: fake_get(url))
+    monkeypatch.setattr(requests.Session, 'post', lambda self, url, **kw: fake_get(url))  # Bandcamp
     monkeypatch.setattr(mod.time, 'sleep', lambda *_: None)
     mod.web_save_settings({'deezer_enabled': True, 'itunes_enabled': True, 'musicbrainz_enabled': True})
     key = mod.web_query_albums({})['albums'][0]['album_key']
@@ -32,7 +33,7 @@ def test_all_sources_offline_is_reported(nas, make_album, monkeypatch):
     _seed(mod, music, make_album)
     album = _search(mod, monkeypatch, _offline)
     notes = album['notes']
-    assert sorted(notes['last_search_unreachable']) == ['Apple/iTunes', 'Deezer', 'MusicBrainz']
+    assert sorted(notes['last_search_unreachable']) == ['Apple/iTunes', 'Bandcamp', 'Deezer', 'MusicBrainz']
     assert notes['last_search_all_failed'] is True
     assert 'could be reached' in notes['status_reason']
 

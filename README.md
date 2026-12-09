@@ -2,7 +2,7 @@
 
 NAS-local Docker app for Artwork Manager. It now includes the worker API plus the first browser UI, so scans and queue storage can run directly on the NAS without the Mac desktop app crawling folders over SMB/VPN.
 
-Current worker build: **5.69**
+Current worker build: **5.70**
 Worker API: **5**
 
 ## Why This Repo Exists
@@ -16,6 +16,15 @@ ghcr.io/rikkidavids/artwork-manager:latest
 Synology Container Manager can then update the worker like a normal container image. GitHub builds the image; the NAS only pulls and restarts it.
 
 Publishing is automatic: `.github/workflows/docker-image.yml` tests every change and publishes a new image whenever `main` changes. See [Updates](#updates) for how it reaches the NAS.
+
+Build 5.70 adds more cover sources (Settings → Artwork, where you can switch them on or off and reorder them):
+
+- **Bandcamp**: no account needed. It takes the original upload, which is often 1200–3000px and good for independent releases.
+- **fanart.tv**: hand-picked covers matched through MusicBrainz. Needs a free API key.
+- **Last.fm**: the cover at its original upload size. Needs a free API key.
+- **Deezer** now asks for an 1800px copy first and falls back to its usual 1000px.
+
+Keys stay on the NAS and are never shown again. Choose Release still covers Deezer, Apple, MusicBrainz and Discogs.
 
 Build 5.69 takes out the Find Next 5 button added in 5.68; Select, then Actions, covers it.
 
@@ -213,7 +222,7 @@ http://YOUR-NAS-IP:8765/app/
 Open the plain worker status at `http://YOUR-NAS-IP:8765/` without a browser UI check. You should see:
 
 ```text
-worker_build: "5.69"
+worker_build: "5.70"
 api: 5
 ```
 
