@@ -52,8 +52,6 @@ const el = {
   queuePane: document.getElementById("queuePane"),
   shownCount: document.getElementById("shownCount"),
   selectModeBtn: document.getElementById("selectModeBtn"),
-  findNextBtn: document.getElementById("findNextBtn"),
-  settingFindNextCount: document.getElementById("settingFindNextCount"),
   batchMenu: document.getElementById("batchMenu"),
   batchMenuBtn: document.getElementById("batchMenuBtn"),
   batchMenuPanel: document.getElementById("batchMenuPanel"),
@@ -497,52 +495,6 @@ function setBatchMenuOpen(open) {
   state.batchMenuOpen = Boolean(open && state.selectionMode);
   el.batchMenuPanel.classList.toggle("hidden", !state.batchMenuOpen);
   el.batchMenuBtn.setAttribute("aria-expanded", state.batchMenuOpen ? "true" : "false");
-}
-
-// ---- Find Next N: search the next few albums that need a new cover ----
-
-// Albums a search can help. Convert / Too Big only need their current cover
-// fixed, and No Match has already been searched.
-const NEEDS_SEARCH_STATUSES = ["missing_artwork", "needs_review", "not_square_artwork", "rework", "pending"];
-
-function findNextAlbums() {
-  const count = Number(state.settings.find_next_count || 5);
-  const eligible = (album) => NEEDS_SEARCH_STATUSES.includes(album.status)
-    && !Number(album.candidate_count || 0)
-    && !albumJobState(album).busy;
-  // Start at the selected album and carry on down the list, then wrap round.
-  const start = Math.max(0, state.albums.findIndex((album) => album.album_key === state.selectedKey));
-  const ordered = [...state.albums.slice(start), ...state.albums.slice(0, start)];
-  return ordered.filter(eligible).slice(0, count);
-}
-
-function renderFindNext() {
-  const showHere = !state.selectionMode && (state.bucket === "All" || state.bucket === "Needs Work");
-  const albums = showHere ? findNextAlbums() : [];
-  const count = Number(state.settings.find_next_count || 5);
-  el.findNextBtn.classList.toggle("hidden", !showHere);
-  el.findNextBtn.textContent = `Find Next ${albums.length && albums.length < count ? albums.length : count}`;
-  el.findNextBtn.disabled = !albums.length || state.actionActive || Boolean((state.activeJobs || []).length);
-  el.findNextBtn.title = albums.length
-    ? `Search for covers for: ${albums.map(albumName).join("; ")}`
-    : "No albums here need a cover search right now.";
-}
-
-async function findNext() {
-  const albums = findNextAlbums();
-  if (!albums.length) return;
-  state.actionActive = true;
-  el.findNextBtn.disabled = true;
-  el.actionMessage.textContent = `Searching ${albums.length} album${albums.length === 1 ? "" : "s"}`;
-  try {
-    await api("/api/batch/artwork/search", { method: "POST", body: JSON.stringify({ album_keys: albums.map((a) => a.album_key) }) });
-    await refreshStatus();
-    scheduleTick(500);
-  } catch (error) {
-    state.actionActive = false;
-    el.actionMessage.textContent = error.message || "Search could not start.";
-    renderFindNext();
-  }
 }
 
 function setSelectionMode(enabled) {
@@ -1313,7 +1265,6 @@ function populateSettings(payload = {}) {
   el.settingDiscogsTokenStatus.value = settings.discogs_token_set ? "Saved" : "Not set - Discogs is skipped";
   el.settingDiscogsTokenClear.checked = false;
   el.settingMaxCandidates.value = settings.max_candidates_per_album || 5;
-  el.settingFindNextCount.value = settings.find_next_count || 5;
   el.settingProviderWorkers.value = settings.parallel_provider_workers || 2;
   el.settingToken.value = state.token;
   el.settingTokenRequired.value = info.token_required ? "Yes" : "No";
@@ -1344,7 +1295,6 @@ function readSettingsForm() {
     discogs_token: el.settingDiscogsToken.value.trim(),
     discogs_token_clear: el.settingDiscogsTokenClear.checked,
     max_candidates_per_album: Number(el.settingMaxCandidates.value || 5),
-    find_next_count: Number(el.settingFindNextCount.value || 5),
     parallel_provider_workers: Number(el.settingProviderWorkers.value || 2),
   };
 }
@@ -1550,7 +1500,6 @@ function jobForSelectedAlbum() {
 }
 
 function updateActionButtons() {
-  renderFindNext();
   const album = selectedAlbum();
   const candidate = selectedCandidate();
   const mode = workflowMode(album);
@@ -1726,7 +1675,6 @@ async function refreshStatus() {
 }
 
 function renderRows() {
-  renderFindNext();
   updateSearchControls();
   el.shownCount.textContent = `${fmt(state.albums.length)} shown`;
   pruneBatchSelection();
@@ -3086,7 +3034,6 @@ function bind() {
   el.reworkAlbumBtn.addEventListener("click", reworkAlbum);
   el.undoEmbedBtn.addEventListener("click", undoLastEmbed);
   el.stopJobBtn.addEventListener("click", stopRunningJob);
-  el.findNextBtn.addEventListener("click", findNext);
   el.refreshStorageBtn.addEventListener("click", loadStorage);
   el.historyKind.addEventListener("change", () => loadHistory());
   el.historySearch.addEventListener("input", () => {
