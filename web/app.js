@@ -634,6 +634,12 @@ function advanceAfterFinishedAlbum() {
     const next = nextActionableKey(key);
     if (next) {
       state.selectedKey = next;
+      // In a view that hides finished albums, drop its row now rather than at
+      // the next queue reload (which may not come until you do something else).
+      if (state.bucket !== "All" && state.bucket !== "Done") {
+        state.albums = state.albums.filter((item) => item.album_key !== key);
+        state.lastViewKey = "";
+      }
       return true;
     }
     return false;
@@ -1744,8 +1750,8 @@ async function refreshQueue(options = {}) {
     } else if (!state.actionActive) {
       state.preferredNextKey = "";
     }
-    if (!advanceAfterFinishedAlbum()) moveOnFromFinishedKeptAlbum();
-    if (queueChanged) renderRows();
+    const movedOn = advanceAfterFinishedAlbum() || moveOnFromFinishedKeptAlbum();
+    if (queueChanged || movedOn) renderRows();
     if (queueChanged || previousSelected !== state.selectedKey || force) {
       renderSelected();
       if (state.detailOpen && previousSelected !== state.selectedKey) resetDetailScroll();
