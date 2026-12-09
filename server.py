@@ -35,8 +35,8 @@ from mutagen.id3 import ID3, APIC, ID3NoHeaderError
 from mutagen.flac import FLAC, Picture
 from mutagen.mp4 import MP4, MP4Cover
 
-WORKER_BUILD = '5.63'
-APP_BUILD = '5.63'
+WORKER_BUILD = '5.64'
+APP_BUILD = '5.64'
 WORKER_API = 5
 MINIMUM_MAC_APP_WORKER_API = 4
 VERSION = f'Artwork Manager NAS Worker {WORKER_BUILD} / app build {APP_BUILD}'
@@ -45,7 +45,7 @@ IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp')
 YEAR_RE = re.compile(r'(19|20)\d{2}')
 UPDATE_HINT = (
     'If this is not the build you expected, Synology is probably still running '
-    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.63 makes sure one cover can only ever reach one album.'
+    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.64 stops albums flipping between Convert and Good when you click them.'
 )
 
 
@@ -2157,6 +2157,24 @@ def web_persist_album_deep_check(row: sqlite3.Row, settings: Dict[str, Any], dee
         deep = {}
     status, reason = web_status_from_deep_check(deep)
     notes = web_decode_notes(row['notes'])
+    # The scan also requires a good cover.jpg when "save to album folder" is on.
+    # Check it here too, or clicking an album marks it Good and the next scan
+    # puts it straight back in Needs Work.
+    if status == 'already_good':
+        folder_issue = web_folder_cover_problem(row['album_path'] or '', settings)
+        if folder_issue:
+            status, reason = 'incompatible_artwork', folder_issue
+            notes['album_folder_cover'] = {'needs_save': True, 'issue': folder_issue, 'checked_at': now()}
+        else:
+            notes.pop('album_folder_cover', None)
+            notes.pop('artwork_compatibility', None)
+    # Keep Mark Good while the cover is the one you looked at.
+    override = notes.get(MANUAL_STATUS_OVERRIDE_KEY)
+    if status != 'already_good' and isinstance(override, dict) and web_manual_override_status(notes, settings):
+        ow, oh = override.get('width'), override.get('height')
+        dw, dh = deep.get('example_width') or deep.get('min_width'), deep.get('example_height') or deep.get('min_height')
+        if not ow or (int(ow), int(oh or 0)) == (int(dw or 0), int(dh or 0)):
+            status, reason = str(override.get('status')), 'Marked good by you'
     active_candidates = web_active_candidate_count(album_key)
     if raw_status == 'candidate_found' and status != 'already_good' and active_candidates:
         status = 'candidate_found'
@@ -2164,7 +2182,8 @@ def web_persist_album_deep_check(row: sqlite3.Row, settings: Dict[str, Any], dee
     elif raw_status == 'no_candidate' and status != 'already_good':
         status = 'no_candidate'
         reason = str(notes.get('status_reason') or 'No saved covers yet')
-    notes.pop(MANUAL_STATUS_OVERRIDE_KEY, None)
+    if status != str((notes.get(MANUAL_STATUS_OVERRIDE_KEY) or {}).get('status') or ''):
+        notes.pop(MANUAL_STATUS_OVERRIDE_KEY, None)
     notes.update({
         'status_reason': reason,
         'deep_file_check': deep,
@@ -2183,6 +2202,21 @@ def web_persist_album_deep_check(row: sqlite3.Row, settings: Dict[str, Any], dee
             (status, width, height, example, json.dumps(notes), now(), album_key),
         )
     return web_get_album(album_key)
+
+
+def web_folder_cover_problem(album_path: str, settings: Dict[str, Any]) -> str:
+    """Why the album's cover.jpg needs saving, when that setting is on ('' if fine or not needed)."""
+    if not settings.get('save_approved_artwork_to_album_folder') or not album_path:
+        return ''
+    try:
+        folder = safe_path(album_path)
+    except ValueError:
+        return ''
+    if not folder.is_dir() or web_folder_holds_other_albums(folder):
+        return ''
+    status = album_folder_cover_status(folder, web_effective_artwork_target(settings), None,
+                                       target_tolerance(settings.get('target_size_match_mode')))
+    return '' if status.get('ok') else str(status.get('issue') or 'folder cover missing')
 
 
 def web_album_problem_files(album_key: str) -> Dict[str, Any]:
@@ -5440,7 +5474,7 @@ def analyze_scan_album(
             if album_low or album_not_square or album_incompatible:
                 break
 
-    if settings.get('save_approved_artwork_to_album_folder'):
+    if settings.get('save_approved_artwork_to_album_folder') and not web_folder_holds_other_albums(album_path):
         cover_files = files if path_resume_key(folder) == path_resume_key(album_path) else None
         folder_cover_status = album_folder_cover_status(album_path, preferred, cover_files, tolerance)
         if not folder_cover_status.get('ok'):
