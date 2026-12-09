@@ -2,7 +2,7 @@
 
 NAS-local Docker app for Artwork Manager. It now includes the worker API plus the first browser UI, so scans and queue storage can run directly on the NAS without the Mac desktop app crawling folders over SMB/VPN.
 
-Current worker build: **5.68**
+Current worker build: **5.67**
 Worker API: **5**
 
 ## Why This Repo Exists
@@ -16,8 +16,6 @@ ghcr.io/rikkidavids/artwork-manager:latest
 Synology Container Manager can then update the worker like a normal container image. GitHub builds the image; the NAS only pulls and restarts it.
 
 Publishing is automatic: `.github/workflows/docker-image.yml` tests every change and publishes a new image whenever `main` changes. See [Updates](#updates) for how it reaches the NAS.
-
-Build 5.68 brings back **Find Next 5** (from the Mac app): one button in the queue header searches the next 5 albums that need a new cover, starting from the selected album. Hover to see which albums. Change the number in Settings → Artwork ("Find Next: albums at a time", 1-50). Convert, Too Big and No Match albums are left out because a search doesn't help them.
 
 Build 5.67: renamed to **Artwork Manager**. The image is now `ghcr.io/rikkidavids/artwork-manager` and the container is `artwork-manager`. See "Moving to the new name" below.
 
@@ -213,7 +211,7 @@ http://YOUR-NAS-IP:8765/app/
 Open the plain worker status at `http://YOUR-NAS-IP:8765/` without a browser UI check. You should see:
 
 ```text
-worker_build: "5.68"
+worker_build: "5.67"
 api: 5
 ```
 
