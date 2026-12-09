@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an Artwork Manager NAS Worker endpoint from Mac or NAS."""
+"""Verify an Artwork Manager endpoint from Mac or NAS."""
 from __future__ import annotations
 
 import json
