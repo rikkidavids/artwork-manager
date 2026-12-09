@@ -35,8 +35,8 @@ from mutagen.id3 import ID3, APIC, ID3NoHeaderError
 from mutagen.flac import FLAC, Picture
 from mutagen.mp4 import MP4, MP4Cover
 
-WORKER_BUILD = '5.67'
-APP_BUILD = '5.67'
+WORKER_BUILD = '5.68'
+APP_BUILD = '5.68'
 WORKER_API = 5
 MINIMUM_MAC_APP_WORKER_API = 4
 VERSION = f'Artwork Manager {WORKER_BUILD} / app build {APP_BUILD}'
@@ -45,7 +45,7 @@ IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp')
 YEAR_RE = re.compile(r'(19|20)\d{2}')
 UPDATE_HINT = (
     'If this is not the build you expected, Synology is probably still running '
-    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.67: renamed to Artwork Manager.'
+    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.68 adds Find Next 5: search the next few albums in one click.'
 )
 
 
@@ -950,6 +950,7 @@ def web_default_settings() -> Dict[str, Any]:
         'warn_low_confidence': True,
         'flag_oversized_artwork': True,
         'max_candidates_per_album': web_int(os.environ.get('AMW_MAX_CANDIDATES_PER_ALBUM') or 5, 5, 1, 25),
+        'find_next_count': 5,
         'parallel_provider_workers': web_int(os.environ.get('AMW_PROVIDER_WORKERS') or 2, 2, 1, 4),
         'deezer_enabled': web_bool(os.environ.get('AMW_DEEZER_ENABLED'), True),
         'itunes_enabled': web_bool(os.environ.get('AMW_ITUNES_ENABLED'), True),
@@ -989,6 +990,7 @@ def web_get_settings() -> Dict[str, Any]:
     settings['warn_low_confidence'] = web_bool(settings.get('warn_low_confidence'), True)
     settings['flag_oversized_artwork'] = web_bool(settings.get('flag_oversized_artwork'), True)
     settings['max_candidates_per_album'] = web_int(settings.get('max_candidates_per_album'), 5, 1, 25)
+    settings['find_next_count'] = web_int(settings.get('find_next_count'), 5, 1, 50)
     settings['parallel_provider_workers'] = web_int(settings.get('parallel_provider_workers'), 2, 1, 4)
     settings['deezer_enabled'] = web_bool(settings.get('deezer_enabled'), True)
     settings['itunes_enabled'] = web_bool(settings.get('itunes_enabled'), True)
@@ -1019,6 +1021,7 @@ def web_save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
         'warn_low_confidence',
         'flag_oversized_artwork',
         'max_candidates_per_album',
+        'find_next_count',
         'parallel_provider_workers',
         'deezer_enabled',
         'itunes_enabled',
@@ -1053,6 +1056,7 @@ def web_save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
     current['warn_low_confidence'] = web_bool(current.get('warn_low_confidence'), True)
     current['flag_oversized_artwork'] = web_bool(current.get('flag_oversized_artwork'), True)
     current['max_candidates_per_album'] = web_int(current.get('max_candidates_per_album'), 5, 1, 25)
+    current['find_next_count'] = web_int(current.get('find_next_count'), 5, 1, 50)
     current['parallel_provider_workers'] = web_int(current.get('parallel_provider_workers'), 2, 1, 4)
     current['deezer_enabled'] = web_bool(current.get('deezer_enabled'), True)
     current['itunes_enabled'] = web_bool(current.get('itunes_enabled'), True)
