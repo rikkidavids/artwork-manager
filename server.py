@@ -35,8 +35,8 @@ from mutagen.id3 import ID3, APIC, ID3NoHeaderError
 from mutagen.flac import FLAC, Picture
 from mutagen.mp4 import MP4, MP4Cover
 
-WORKER_BUILD = '5.65'
-APP_BUILD = '5.65'
+WORKER_BUILD = '5.66'
+APP_BUILD = '5.66'
 WORKER_API = 5
 MINIMUM_MAC_APP_WORKER_API = 4
 VERSION = f'Artwork Manager NAS Worker {WORKER_BUILD} / app build {APP_BUILD}'
@@ -45,7 +45,7 @@ IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp')
 YEAR_RE = re.compile(r'(19|20)\d{2}')
 UPDATE_HINT = (
     'If this is not the build you expected, Synology is probably still running '
-    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.65: finished albums leave Needs Work straight away.'
+    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.66: Approve says what it will do, and covers are never enlarged.'
 )
 
 
@@ -5032,13 +5032,15 @@ def fit_to_square_canvas(img: Image.Image, target: int) -> Image.Image:
 def prepare_jpeg_bytes_from_bytes(source: bytes, max_size: int | None = None, make_square: bool = False) -> Tuple[bytes, str]:
     with Image.open(BytesIO(source)) as img:
         img = ImageOps.exif_transpose(img).convert('RGB')
+        # Only ever scale down. Enlarging a 600px cover to 1200px makes it blurry
+        # and hides that it's low resolution.
         if make_square:
-            target = int(max_size or max(img.size))
+            target = min(int(max_size), max(img.size)) if max_size else max(img.size)
             img = fit_to_square_canvas(img, target)
         elif max_size:
             max_size = int(max_size)
             w, h = img.size
-            if max(w, h) != max_size:
+            if max(w, h) > max_size:
                 scale = max_size / max(1, max(w, h))
                 new = (max(1, int(round(w * scale))), max(1, int(round(h * scale))))
                 resample = getattr(Image.Resampling, 'LANCZOS', getattr(Image, 'LANCZOS', 3))

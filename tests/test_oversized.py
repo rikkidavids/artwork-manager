@@ -44,3 +44,14 @@ def test_close_enough_and_setting_off_stay_good(nas, make_album):
     assert mod.web_get_album(album['album_key'])['status'] == 'oversized_artwork'
     mod.web_save_settings({'flag_oversized_artwork': False})
     assert mod.web_get_album(album['album_key'])['status'] == 'already_good'
+
+
+def test_small_covers_are_never_enlarged(nas):
+    mod, _music = nas
+    from conftest import jpeg
+    out, _ = mod.prepare_jpeg_bytes_from_bytes(jpeg((600, 600)), max_size=1200, make_square=True)
+    assert mod.image_dimensions_from_bytes(out) == (600, 600)
+    out, _ = mod.prepare_jpeg_bytes_from_bytes(jpeg((3000, 3000)), max_size=1200, make_square=True)
+    assert mod.image_dimensions_from_bytes(out) == (1200, 1200)
+    out, _ = mod.prepare_jpeg_bytes_from_bytes(jpeg((800, 600)), max_size=1200, make_square=True)
+    assert mod.image_dimensions_from_bytes(out) == (800, 800)

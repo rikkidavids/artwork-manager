@@ -764,6 +764,29 @@ function candidateOptionSub(candidate) {
   return pieces[0] || "Saved cover option";
 }
 
+// What Approve will actually do to this cover, so the button can say it.
+function approvePlan(candidate) {
+  const width = Number(candidate?.width || 0);
+  const height = Number(candidate?.height || 0);
+  const limit = Number(state.settings.max_embedded_artwork_size || 0) || targetSize();
+  const longest = Math.max(width, height);
+  const steps = [];
+  if (limit && longest > limit) steps.push(`Resize to ${limit}`);
+  if (width && height && width !== height) steps.push("Make Square");
+  const finalSize = longest ? Math.min(longest, limit || longest) : 0;
+  const label = steps.length ? `Approve + ${steps.join(" + ")}` : "Approve + Embed";
+  const parts = [];
+  if (finalSize) parts.push(`Embeds this cover at ${finalSize}\u00d7${finalSize}`);
+  if (limit && longest > limit) parts.push(`scaled down from ${width}\u00d7${height}`);
+  if (width && height && width !== height) parts.push("with borders added to make it square");
+  if (state.settings.backup_before_embed) parts.push("after backing up the tracks");
+  if (state.settings.save_approved_artwork_to_album_folder) parts.push("and saves cover.jpg in the album folder");
+  return {
+    label: state.settings.dry_run_embeds ? `Dry Run: ${label}` : label,
+    title: `${parts.join(", ")}. (A)`,
+  };
+}
+
 function candidateApprovalWarning(candidate) {
   if (state.settings.warn_low_confidence === false) return "";
   const warnings = candidateWarnings(candidate);
@@ -1492,7 +1515,9 @@ function updateActionButtons() {
   const showAlbumTools = hasAlbum && (sourceUrl || mode !== "empty");
   const compactCandidate = !hasCandidate && (mode === "empty" || mode === "done");
   const canConvertCurrent = hasAlbum && CONVERTIBLE_STATUSES.includes(album.status);
-  el.convertCurrentBtn.textContent = album?.status === "oversized_artwork" ? "Resize Current" : "Convert Current";
+  el.convertCurrentBtn.textContent = album?.status === "oversized_artwork"
+    ? `Resize Current to ${Number(state.settings.max_embedded_artwork_size || 0) || targetSize()}`
+    : "Convert Current";
 
   el.detailPane.classList.remove("mode-empty", "mode-work", "mode-review", "mode-done");
   el.detailPane.classList.add(`mode-${mode}`);
@@ -1517,6 +1542,11 @@ function updateActionButtons() {
   setVisible(el.primaryActionRow, hasAlbum);
   setVisible(el.findArtworkBtn, hasAlbum);
   setVisible(el.approveEmbedBtn, hasCandidate);
+  if (hasCandidate) {
+    const plan = approvePlan(candidate);
+    el.approveEmbedBtn.textContent = plan.label;
+    el.approveEmbedBtn.title = plan.title;
+  }
   setVisible(el.convertCurrentBtn, canConvertCurrent);
   setVisible(el.candidateActionRow, showCandidateActions);
   setVisible(el.prevCandidateBtn, state.candidates.length > 1);
