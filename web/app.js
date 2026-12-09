@@ -688,6 +688,9 @@ function idleActionMessage(album = selectedAlbum()) {
   }
   if (mode === "review") return "Search again to add cover options.";
   if (album.status === "no_candidate") return "No covers found online. Try Choose Release with different words, paste a link, or use Google Images.";
+  if (album.status === "incompatible_artwork" && /folder cover/i.test(album.status_reason || "")) {
+    return `The embedded cover is fine; the folder's cover.jpg isn't (${album.status_reason}). Convert Current saves a new one.`;
+  }
   if (album.status === "incompatible_artwork") return "This cover only needs converting. Convert Current fixes it in one step.";
   if (album.status === "oversized_artwork") return `${album.size_label || "This cover"} is bigger than it needs to be. Resize Current scales it down to ${state.settings.max_embedded_artwork_size || targetSize()}px.`;
   if (album.status === "not_square_artwork") return "Convert Current pads this cover to a square, or find a better one.";

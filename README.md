@@ -2,7 +2,7 @@
 
 NAS-local Docker app for Artwork Manager. It now includes the worker API plus the first browser UI, so scans and queue storage can run directly on the NAS without the Mac desktop app crawling folders over SMB/VPN.
 
-Current worker build: **5.63**
+Current worker build: **5.64**
 Worker API: **5**
 
 ## Why This Repo Exists
@@ -16,6 +16,8 @@ ghcr.io/rikkidavids/artwork-manager-nas-worker:latest
 Synology Container Manager can then update the worker like a normal container image. GitHub builds the image; the NAS only pulls and restarts it.
 
 Publishing is automatic: `.github/workflows/docker-image.yml` tests every change and publishes a new image whenever `main` changes. See [Updates](#updates) for how it reaches the NAS.
+
+Build 5.64: with "Save cover.jpg to album folder" on, clicking an album no longer marks it Good just because its embedded cover is fine (it vanished, then the next scan put it back as Convert). Both checks now look at cover.jpg. Clicking an album also no longer clears Mark Good.
 
 Build 5.63 is a safety release. One cover can now only ever reach one album:
 
@@ -203,7 +205,7 @@ http://YOUR-NAS-IP:8765/app/
 Open the plain worker status at `http://YOUR-NAS-IP:8765/` without a browser UI check. You should see:
 
 ```text
-worker_build: "5.63"
+worker_build: "5.64"
 api: 5
 ```
 
