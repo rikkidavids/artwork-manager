@@ -345,8 +345,11 @@
                 <ol id="sourceOrderList" class="source-order" aria-label="Artwork sources, searched from top to bottom">
                   <li data-source="deezer"><label><input id="settingDeezerEnabled" name="deezer_enabled" type="checkbox"> Search Deezer</label></li>
                   <li data-source="itunes"><label><input id="settingItunesEnabled" name="itunes_enabled" type="checkbox"> Search Apple/iTunes</label></li>
+                  <li data-source="bandcamp"><label><input id="settingBandcampEnabled" name="bandcamp_enabled" type="checkbox"> Search Bandcamp</label></li>
                   <li data-source="musicbrainz"><label><input id="settingMusicbrainzEnabled" name="musicbrainz_enabled" type="checkbox"> Search MusicBrainz</label></li>
+                  <li data-source="fanart"><label><input id="settingFanartEnabled" name="fanart_enabled" type="checkbox"> Search fanart.tv (needs a key)</label></li>
                   <li data-source="discogs"><label><input id="settingDiscogsEnabled" name="discogs_enabled" type="checkbox"> Search Discogs (needs a token)</label></li>
+                  <li data-source="lastfm"><label><input id="settingLastfmEnabled" name="lastfm_enabled" type="checkbox"> Search Last.fm (needs a key)</label></li>
                 </ol>
                 <p class="setting-note">Sources are searched from top to bottom, and their covers are listed in that order. Use the arrows to change it. <button id="resetSourceOrderBtn" class="link-button" type="button">Reset to recommended order</button></p>
               </div>
@@ -364,6 +367,21 @@
                 <label><input id="settingDiscogsTokenClear" type="checkbox"> Remove saved Discogs token on save</label>
               </div>
               <p class="setting-note">Create a token at discogs.com &gt; Settings &gt; Developers. It stays on the NAS and is never shown again here.</p>
+              <div class="setting-grid">
+                <label class="setting-field">
+                  <span>fanart.tv API key</span>
+                  <input id="settingFanartKey" type="password" autocomplete="off" spellcheck="false">
+                </label>
+                <label class="setting-field">
+                  <span>Last.fm API key</span>
+                  <input id="settingLastfmKey" type="password" autocomplete="off" spellcheck="false">
+                </label>
+              </div>
+              <div class="switch-list">
+                <label><input id="settingFanartKeyClear" type="checkbox"> Remove saved fanart.tv key on save</label>
+                <label><input id="settingLastfmKeyClear" type="checkbox"> Remove saved Last.fm key on save</label>
+              </div>
+              <p class="setting-note">Free keys: fanart.tv &gt; sign in &gt; Profile &gt; API key; last.fm/api/account/create. Like the Discogs token, they stay on the NAS.</p>
               <div class="setting-grid">
                 <label class="setting-field">
                   <span>Saved options per album</span>

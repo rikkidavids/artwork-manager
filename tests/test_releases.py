@@ -157,10 +157,10 @@ def test_release_search_lists_matches_first_and_reports_offline_sources(album):
 
 def test_source_order_is_cleaned_and_saved(nas):
     mod, _ = nas
-    assert mod.web_get_settings()['provider_order'] == ['deezer', 'itunes', 'musicbrainz', 'discogs']
+    assert mod.web_get_settings()['provider_order'] == ['deezer', 'itunes', 'bandcamp', 'musicbrainz', 'fanart', 'discogs', 'lastfm']
     saved = mod.web_save_settings({'provider_order': ['musicbrainz', 'bogus', 'deezer', 'musicbrainz']})
-    assert saved['provider_order'] == ['musicbrainz', 'deezer', 'itunes', 'discogs']
-    assert mod.web_get_settings()['provider_order'] == ['musicbrainz', 'deezer', 'itunes', 'discogs']
+    assert saved['provider_order'] == ['musicbrainz', 'deezer', 'itunes', 'bandcamp', 'fanart', 'discogs', 'lastfm']
+    assert mod.web_get_settings()['provider_order'] == ['musicbrainz', 'deezer', 'itunes', 'bandcamp', 'fanart', 'discogs', 'lastfm']
 
 
 def test_release_search_follows_source_order(album):

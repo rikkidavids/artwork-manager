@@ -35,8 +35,8 @@ from mutagen.id3 import ID3, APIC, ID3NoHeaderError
 from mutagen.flac import FLAC, Picture
 from mutagen.mp4 import MP4, MP4Cover
 
-WORKER_BUILD = '5.69'
-APP_BUILD = '5.69'
+WORKER_BUILD = '5.70'
+APP_BUILD = '5.70'
 WORKER_API = 5
 MINIMUM_MAC_APP_WORKER_API = 4
 VERSION = f'Artwork Manager {WORKER_BUILD} / app build {APP_BUILD}'
@@ -45,7 +45,7 @@ IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp')
 YEAR_RE = re.compile(r'(19|20)\d{2}')
 UPDATE_HINT = (
     'If this is not the build you expected, Synology is probably still running '
-    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.69 removes the Find Next button (use Select, then Actions).'
+    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.70 adds Bandcamp, fanart.tv and Last.fm as cover sources, and bigger Deezer covers.'
 )
 
 
@@ -894,7 +894,17 @@ def db_connect() -> sqlite3.Connection:
     return conn
 
 
-PROVIDER_KEYS = ('deezer', 'itunes', 'musicbrainz', 'discogs')
+# Recommended order. Sources added later are appended to a saved order.
+PROVIDER_KEYS = ('deezer', 'itunes', 'bandcamp', 'musicbrainz', 'fanart', 'discogs', 'lastfm')
+# Sources that only run once their key or token is saved in Settings.
+PROVIDER_KEY_SETTINGS = {'discogs': 'discogs_token', 'fanart': 'fanart_api_key', 'lastfm': 'lastfm_api_key'}
+
+
+def web_provider_ready(key: str, settings: Dict[str, Any]) -> bool:
+    if not web_bool(settings.get(f'{key}_enabled'), True):
+        return False
+    needed = PROVIDER_KEY_SETTINGS.get(key)
+    return not needed or bool(str(settings.get(needed) or '').strip())
 
 
 def web_provider_order(settings: Dict[str, Any]) -> List[str]:
@@ -957,6 +967,11 @@ def web_default_settings() -> Dict[str, Any]:
         'discogs_enabled': web_bool(os.environ.get('AMW_DISCOGS_ENABLED'), True),
         'provider_order': list(PROVIDER_KEYS),
         'discogs_token': (os.environ.get('AMW_DISCOGS_TOKEN') or '').strip(),
+        'bandcamp_enabled': True,
+        'fanart_enabled': True,
+        'fanart_api_key': (os.environ.get('AMW_FANART_API_KEY') or '').strip(),
+        'lastfm_enabled': True,
+        'lastfm_api_key': (os.environ.get('AMW_LASTFM_API_KEY') or '').strip(),
         'theme_mode': os.environ.get('AMW_THEME_MODE') or 'Auto',
     }
 
@@ -995,6 +1010,10 @@ def web_get_settings() -> Dict[str, Any]:
     settings['musicbrainz_enabled'] = web_bool(settings.get('musicbrainz_enabled'), True)
     settings['discogs_enabled'] = web_bool(settings.get('discogs_enabled'), True)
     settings['discogs_token'] = str(settings.get('discogs_token') or '').strip()
+    for key in ('bandcamp', 'fanart', 'lastfm'):
+        settings[f'{key}_enabled'] = web_bool(settings.get(f'{key}_enabled'), True)
+    settings['fanart_api_key'] = str(settings.get('fanart_api_key') or '').strip()
+    settings['lastfm_api_key'] = str(settings.get('lastfm_api_key') or '').strip()
     settings['provider_order'] = web_provider_order(settings)
     theme = str(settings.get('theme_mode') or 'Auto').strip().lower()
     settings['theme_mode'] = {'light': 'Light', 'dark': 'Dark', 'auto': 'Auto'}.get(theme, 'Auto')
@@ -1024,6 +1043,9 @@ def web_save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
         'itunes_enabled',
         'musicbrainz_enabled',
         'discogs_enabled',
+        'bandcamp_enabled',
+        'fanart_enabled',
+        'lastfm_enabled',
         'provider_order',
         'theme_mode',
     }
@@ -1037,6 +1059,13 @@ def web_save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
         current['discogs_token'] = new_token
     elif web_bool(payload.get('discogs_token_clear'), False):
         current['discogs_token'] = ''
+    # fanart.tv and Last.fm keys work the same way: kept on the NAS, never sent back.
+    for name in ('fanart_api_key', 'lastfm_api_key'):
+        new_value = str(payload.get(name) or '').strip()
+        if new_value:
+            current[name] = new_value
+        elif web_bool(payload.get(f'{name}_clear'), False):
+            current[name] = ''
     current = {**web_default_settings(), **current}
     # Validate through the normal getter path by temporarily applying coercions here.
     current['resume_scans'] = web_bool(current.get('resume_scans'), True)
@@ -1075,6 +1104,9 @@ def web_public_settings(settings: Dict[str, Any] | None = None) -> Dict[str, Any
     out = dict(settings if settings is not None else web_get_settings())
     out['discogs_token_set'] = bool(out.get('discogs_token'))
     out['discogs_token'] = ''
+    for name in ('fanart_api_key', 'lastfm_api_key'):
+        out[f'{name}_set'] = bool(out.get(name))
+        out[name] = ''
     return out
 
 
@@ -3210,8 +3242,14 @@ def web_deezer_candidates(album: Dict[str, Any], max_candidates: int, settings: 
         item_year = str(item.get('release_date') or item.get('release_year') or '')[:4]
         if not web_release_matches(item_artist, item_title, item_year, album):
             continue
+        xl = item.get('cover_xl') or ''
+        # Deezer's image server makes other sizes on request; ask for 1800px
+        # first and fall back to its standard 1000px "XL" cover.
+        bigger = xl.replace('/1000x1000-', '/1800x1800-') if '/1000x1000-' in xl else ''
+        got_bigger = False
         for detail, image_url in (
-            ('XL cover', item.get('cover_xl') or ''),
+            ('Large XL cover', bigger),
+            ('XL cover', xl),
             ('Large cover', item.get('cover_big') or ''),
             ('Medium cover', item.get('cover_medium') or ''),
         ):
@@ -3219,6 +3257,8 @@ def web_deezer_candidates(album: Dict[str, Any], max_candidates: int, settings: 
                 break
             if not image_url or image_url in seen_urls:
                 continue
+            if detail == 'XL cover' and got_bigger:
+                continue  # same picture, already saved at a bigger size
             seen_urls.add(image_url)
             cand = web_download_candidate_image(
                 session,
@@ -3240,6 +3280,8 @@ def web_deezer_candidates(album: Dict[str, Any], max_candidates: int, settings: 
             )
             if cand:
                 out.append(cand)
+                if detail == 'Large XL cover':
+                    got_bigger = True
     return out
 
 
@@ -3661,6 +3703,166 @@ def web_discogs_candidates(album: Dict[str, Any], max_candidates: int, settings:
 
 
 # ---------------------------------------------------------------------------
+# Bandcamp, fanart.tv and Last.fm
+# ---------------------------------------------------------------------------
+
+BANDCAMP_SEARCH_URL = 'https://bandcamp.com/api/bcsearch_public_api/1/autocomplete_elastic'
+
+
+def web_bandcamp_image_urls(item: Dict[str, Any]) -> List[str]:
+    """Biggest Bandcamp copies of an album's art: the original (_0), then 1200px (_10)."""
+    urls: List[str] = []
+    art_id = item.get('art_id')
+    try:
+        art_number = int(art_id) if art_id not in (None, '') else 0
+    except (TypeError, ValueError):
+        art_number = 0
+    if art_number:
+        base = f'https://f4.bcbits.com/img/a{art_number:010d}'
+        urls += [f'{base}_0.jpg', f'{base}_10.jpg']
+    img = str(item.get('img') or item.get('image') or '')
+    if img and re.search(r'_\d+\.(?:jpg|png)$', img):
+        urls += [re.sub(r'_\d+\.(jpg|png)$', r'_0.\1', img), re.sub(r'_\d+\.(jpg|png)$', r'_10.\1', img)]
+    return list(dict.fromkeys(urls))
+
+
+def web_bandcamp_candidates(album: Dict[str, Any], max_candidates: int, settings: Dict[str, Any]) -> List[Dict[str, Any]]:
+    session = requests.Session()
+    session.headers.update({'User-Agent': f'ArtworkManager/{WORKER_BUILD}', 'Accept': 'application/json'})
+    artist = album.get('search_artist') or album.get('artist') or ''
+    title = clean_album_name(album.get('search_album') or album.get('album') or '')
+    if not title:
+        return []
+    text = ' '.join(x for x in (artist, title) if x).strip()
+    try:
+        response = session.post(BANDCAMP_SEARCH_URL, timeout=15, json={
+            'search_text': text, 'search_filter': 'a', 'full_page': False, 'fan_id': None,
+        })
+    except requests.RequestException as exc:
+        raise SourceUnreachable(f'Bandcamp could not be reached: {exc}') from exc
+    if response.status_code != 200:
+        return []
+    try:
+        data = response.json()
+    except ValueError:
+        return []
+    results: List[Any] = []
+    if isinstance(data, dict):
+        results = (data.get('auto') or {}).get('results') or data.get('results') or []
+    out: List[Dict[str, Any]] = []
+    for item in results:
+        if len(out) >= max_candidates:
+            break
+        if not isinstance(item, dict) or str(item.get('type') or 'a') != 'a':
+            continue
+        item_artist = str(item.get('band_name') or item.get('artist') or '')
+        item_title = str(item.get('name') or item.get('title') or '')
+        if not web_release_matches(item_artist, item_title, '', album):
+            continue
+        page = str(item.get('item_url_path') or item.get('url') or '')
+        for url in web_bandcamp_image_urls(item):
+            cand = web_download_candidate_image(
+                session, album, 'Bandcamp', 'Album art', url, item_title,
+                f"bandcamp:{item.get('id') or ''}",
+                {'source_artist': item_artist, 'source_title': item_title, 'source_page': page},
+                settings, len(out) + 1,
+            )
+            if cand:
+                out.append(cand)
+                break  # one copy per album: the biggest that downloads
+    return out
+
+
+def web_fanart_candidates(album: Dict[str, Any], max_candidates: int, settings: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """fanart.tv covers, found through the album's MusicBrainz release group."""
+    key = str(settings.get('fanart_api_key') or '').strip()
+    if not key:
+        return []
+    mb = requests.Session()
+    mb.headers.update({'User-Agent': f'ArtworkManager/{WORKER_BUILD} ( https://github.com/rikkidavids/artwork-manager )', 'Accept': 'application/json'})
+    artist = album.get('search_artist') or album.get('artist') or ''
+    title = album.get('search_album') or album.get('album') or ''
+    year = str(album.get('year') or '')[:4]
+    groups: List[str] = []
+    for release in web_mb_search_releases(mb, artist, title, year=year, limit=8):
+        group = (release.get('release-group') or {}).get('id')
+        if group and group not in groups:
+            groups.append(group)
+    session = requests.Session()
+    session.headers.update({'User-Agent': f'ArtworkManager/{WORKER_BUILD}', 'Accept': 'application/json'})
+    out: List[Dict[str, Any]] = []
+    for group in groups[:3]:
+        if len(out) >= max_candidates:
+            break
+        try:
+            response = session.get(f'https://webservice.fanart.tv/v3/music/albums/{quote(group)}?api_key={quote(key)}', timeout=15)
+        except requests.RequestException as exc:
+            raise SourceUnreachable(f'fanart.tv could not be reached: {exc}') from exc
+        if response.status_code == 401:
+            raise ValueError('fanart.tv rejected the saved API key. Check it in Settings > Artwork.')
+        if response.status_code != 200:
+            continue
+        try:
+            albums = (response.json() or {}).get('albums') or {}
+        except ValueError:
+            continue
+        entry = (albums.get(group) or next(iter(albums.values()), {})) if isinstance(albums, dict) else {}
+        covers = sorted(entry.get('albumcover') or [], key=lambda c: -int(str(c.get('likes') or 0) or 0))
+        for cover in covers:
+            if len(out) >= max_candidates:
+                break
+            cand = web_download_candidate_image(
+                session, album, 'fanart.tv', 'Album cover', str(cover.get('url') or ''), str(title),
+                f'mbrg:{group}', {'source_page': f'https://musicbrainz.org/release-group/{group}', 'likes': cover.get('likes')},
+                settings, len(out) + 1,
+            )
+            if cand:
+                out.append(cand)
+    return out
+
+
+def web_lastfm_candidates(album: Dict[str, Any], max_candidates: int, settings: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Last.fm's cover for the album, at the size it was originally uploaded."""
+    key = str(settings.get('lastfm_api_key') or '').strip()
+    artist = str(album.get('search_artist') or album.get('artist') or '')
+    title = clean_album_name(album.get('search_album') or album.get('album') or '')
+    if not key or not artist or not title:
+        return []
+    session = requests.Session()
+    session.headers.update({'User-Agent': f'ArtworkManager/{WORKER_BUILD}', 'Accept': 'application/json'})
+    url = ('https://ws.audioscrobbler.com/2.0/?method=album.getinfo&autocorrect=1&format=json'
+           f'&api_key={quote(key)}&artist={quote(artist)}&album={quote(title)}')
+    try:
+        response = session.get(url, timeout=15)
+    except requests.RequestException as exc:
+        raise SourceUnreachable(f'Last.fm could not be reached: {exc}') from exc
+    try:
+        data = response.json()
+    except ValueError:
+        return []
+    if isinstance(data, dict) and data.get('error') in (10, 26):
+        raise ValueError('Last.fm rejected the saved API key. Check it in Settings > Artwork.')
+    info = data.get('album') if isinstance(data, dict) else None
+    if not isinstance(info, dict) or not web_release_matches(str(info.get('artist') or ''), str(info.get('name') or ''), '', album):
+        return []
+    images = [str(img.get('#text') or '') for img in info.get('image') or [] if isinstance(img, dict)]
+    images = [img for img in images if img]
+    if not images:
+        return []
+    # Sized copies live under /i/u/300x300/ and similar; without the size it's the original.
+    original = re.sub(r'/i/u/(?:\d+x\d+|\d+s|ar0)/', '/i/u/', images[-1])
+    for image_url in dict.fromkeys([original, images[-1]]):
+        cand = web_download_candidate_image(
+            session, album, 'Last.fm', 'Album cover', image_url, str(info.get('name') or title), 'lastfm',
+            {'source_artist': info.get('artist') or '', 'source_title': info.get('name') or '', 'source_page': info.get('url') or ''},
+            settings, 1,
+        )
+        if cand:
+            return [cand][:max_candidates]
+    return []
+
+
+# ---------------------------------------------------------------------------
 # Exact releases: "Choose Release" and importing from a pasted link.
 # Unlike a normal search, the user has picked this release themselves, so its
 # covers are kept even when they're below the minimum size (they still get
@@ -4001,8 +4203,9 @@ def web_search_releases(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not title:
         raise ValueError('Enter an album title to search for.')
     settings = web_get_settings()
+    # Choose Release lists releases; only these sources have release pages to pick from.
     sources = [s for s in web_provider_order(settings)
-               if web_bool(settings.get(f'{s}_enabled'), True) and (s != 'discogs' or settings.get('discogs_token'))]
+               if s in RELEASE_SOURCE_LABELS and web_provider_ready(s, settings)]
     rows: List[Dict[str, Any]] = []
     unreachable: List[str] = []
     with ThreadPoolExecutor(max_workers=max(1, len(sources))) as pool:
@@ -4053,10 +4256,13 @@ def web_search_artwork_for_album(album_key: str, max_candidates: Any = None, job
         'itunes': ('iTunes', web_itunes_candidates),
         'musicbrainz': ('MusicBrainz', web_musicbrainz_candidates),
         'discogs': ('Discogs', web_discogs_candidates),
+        'bandcamp': ('Bandcamp', web_bandcamp_candidates),
+        'fanart': ('fanart.tv', web_fanart_candidates),
+        'lastfm': ('Last.fm', web_lastfm_candidates),
     }
     # Sources run, and their covers are saved, in the order chosen in Settings.
     providers = [available[key] for key in web_provider_order(settings)
-                 if web_bool(settings.get(f'{key}_enabled'), True) and (key != 'discogs' or settings.get('discogs_token'))]
+                 if web_provider_ready(key, settings)]
     if not providers:
         web_set_album_status(album_key, 'no_candidate', 'No artwork providers are enabled.')
         return {'ok': True, 'candidate_count': len(existing), 'candidates': [web_public_candidate(c) for c in existing], 'message': 'No artwork providers are enabled.'}
