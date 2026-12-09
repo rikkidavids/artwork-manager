@@ -1,7 +1,7 @@
 services:
-  artwork-manager-worker:
-    image: ghcr.io/rikkidavids/artwork-manager-nas-worker:${AMW_IMAGE_TAG:-latest}
-    container_name: artwork-manager-worker
+  artwork-manager:
+    image: ghcr.io/rikkidavids/artwork-manager:${AMW_IMAGE_TAG:-latest}
+    container_name: artwork-manager
     restart: unless-stopped
     labels:
       com.centurylinklabs.watchtower.enable: "${AMW_AUTO_UPDATE:-true}"

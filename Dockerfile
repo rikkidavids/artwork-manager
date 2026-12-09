@@ -3,7 +3,7 @@ FROM python:3.12-slim
 LABEL org.opencontainers.image.title="Artwork Manager NAS Worker" \
       org.opencontainers.image.version="5.46" \
       org.opencontainers.image.description="NAS-local artwork manager with browser UI, scanning, embed, convert, and deep-check worker APIs" \
-      org.opencontainers.image.source="https://github.com/rikkidavids/artwork-manager-nas-worker"
+      org.opencontainers.image.source="https://github.com/rikkidavids/artwork-manager"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

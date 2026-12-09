@@ -1,8 +1,8 @@
-# Artwork Manager NAS
+# Artwork Manager
 
 NAS-local Docker app for Artwork Manager. It now includes the worker API plus the first browser UI, so scans and queue storage can run directly on the NAS without the Mac desktop app crawling folders over SMB/VPN.
 
-Current worker build: **5.66**
+Current worker build: **5.67**
 Worker API: **5**
 
 ## Why This Repo Exists
@@ -10,12 +10,14 @@ Worker API: **5**
 This repo publishes a ready-to-run Docker image:
 
 ```text
-ghcr.io/rikkidavids/artwork-manager-nas-worker:latest
+ghcr.io/rikkidavids/artwork-manager:latest
 ```
 
 Synology Container Manager can then update the worker like a normal container image. GitHub builds the image; the NAS only pulls and restarts it.
 
 Publishing is automatic: `.github/workflows/docker-image.yml` tests every change and publishes a new image whenever `main` changes. See [Updates](#updates) for how it reaches the NAS.
+
+Build 5.67: renamed to **Artwork Manager**. The image is now `ghcr.io/rikkidavids/artwork-manager` and the container is `artwork-manager`. See "Moving to the new name" below.
 
 Build 5.66: the Approve button says what it will do to the selected cover, e.g. **Approve + Resize to 1200** or **Approve + Make Square** (hover for the details). The Resize button shows its size too. Covers smaller than the size limit are no longer enlarged to fit it.
 
@@ -93,8 +95,8 @@ Build 5.54 adds Discogs as an artwork source. Paste a Discogs personal access to
 Create a project folder on the NAS:
 
 ```sh
-mkdir -p /volume1/docker/artwork-manager-nas-worker
-cd /volume1/docker/artwork-manager-nas-worker
+mkdir -p /volume1/docker/artwork-manager
+cd /volume1/docker/artwork-manager
 ```
 
 Download or copy these three files into that folder:
@@ -134,7 +136,7 @@ Once set up, there is nothing to do on the NAS. Merge a change on GitHub and it 
 
 1. **Merge to `main`** (or push to it).
 2. **GitHub tests it.** If any test fails, nothing is published and the NAS keeps running the current version.
-3. **GitHub builds and publishes** `ghcr.io/rikkidavids/artwork-manager-nas-worker:latest` (about 3-5 minutes).
+3. **GitHub builds and publishes** `ghcr.io/rikkidavids/artwork-manager:latest` (about 3-5 minutes).
 4. **GitHub tells Watchtower on the NAS to update**, asking only for this image, so your other containers are never touched.
 5. **Watchtower pulls the new image and recreates the container.** Your settings, queue and backups live in `./data` and `./backups`, so they carry over.
 
@@ -176,7 +178,7 @@ AMW_WATCHTOWER_UPDATE_URL=https://yourname.synology.me/v1/update
 AMW_WATCHTOWER_UPDATE_TOKEN=the-same-long-random-token
 ```
 
-The workflow adds `?image=ghcr.io/rikkidavids/artwork-manager-nas-worker` itself, so the call can only update Artwork Manager.
+The workflow adds `?image=ghcr.io/rikkidavids/artwork-manager` itself, so the call can only update Artwork Manager.
 
 **5. Make sure Artwork Manager is labelled for Watchtower.** It is by default (`com.centurylinklabs.watchtower.enable: "true"` in `docker-compose.yml`). Recreate the Artwork Manager project once if you installed it before that label existed.
 
@@ -209,7 +211,7 @@ http://YOUR-NAS-IP:8765/app/
 Open the plain worker status at `http://YOUR-NAS-IP:8765/` without a browser UI check. You should see:
 
 ```text
-worker_build: "5.66"
+worker_build: "5.67"
 api: 5
 ```
 
@@ -236,3 +238,19 @@ Worker path prefix: /music
 Keep this worker on your LAN/VPN only. Do not expose port `8765` to the public internet.
 
 If Synology cannot pull the image, check the GitHub package visibility for this repo and make sure the package is public.
+
+
+## Moving to the new name
+
+From build 5.67 the project is called **Artwork Manager**. After the GitHub repository is renamed to `artwork-manager`, new images are published as `ghcr.io/rikkidavids/artwork-manager`; the old `artwork-manager-nas-worker` image stops getting updates.
+
+On the NAS, in Container Manager, open the project and edit its YAML:
+
+```yaml
+services:
+  artwork-manager:
+    image: ghcr.io/rikkidavids/artwork-manager:latest
+    container_name: artwork-manager
+```
+
+Keep everything else (token, folders, ports) as it is, save, and let it rebuild. Your queue, history and backups live in the project's `data` and `backups` folders, so nothing is lost.

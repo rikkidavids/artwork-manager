@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Artwork Manager NAS worker.
+"""Artwork Manager.
 
 Runs inside Docker/Container Manager on a Synology/NAS.  The Mac app sends
 artwork write and deep-check jobs here so files are modified locally on the NAS
@@ -35,17 +35,17 @@ from mutagen.id3 import ID3, APIC, ID3NoHeaderError
 from mutagen.flac import FLAC, Picture
 from mutagen.mp4 import MP4, MP4Cover
 
-WORKER_BUILD = '5.66'
-APP_BUILD = '5.66'
+WORKER_BUILD = '5.67'
+APP_BUILD = '5.67'
 WORKER_API = 5
 MINIMUM_MAC_APP_WORKER_API = 4
-VERSION = f'Artwork Manager NAS Worker {WORKER_BUILD} / app build {APP_BUILD}'
+VERSION = f'Artwork Manager {WORKER_BUILD} / app build {APP_BUILD}'
 MUSIC_EXTENSIONS = ('.mp3', '.flac', '.m4a', '.mp4')
 IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp')
 YEAR_RE = re.compile(r'(19|20)\d{2}')
 UPDATE_HINT = (
     'If this is not the build you expected, Synology is probably still running '
-    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.66: Approve says what it will do, and covers are never enlarged.'
+    'an older cached Docker image/container. Pull the latest GHCR image and recreate the container. Build 5.67: renamed to Artwork Manager.'
 )
 
 
@@ -296,7 +296,7 @@ def status_payload(public: bool = False) -> Dict[str, Any]:
         recent = [dict(v) for v in list(RECENT_JOBS)]
     payload = {
         'ok': True,
-        'service': 'Artwork Manager NAS Worker',
+        'service': 'Artwork Manager',
         'version': VERSION,
         'worker_build': WORKER_BUILD,
         'app_build': APP_BUILD,
@@ -1687,7 +1687,7 @@ def web_diagnostics_payload(album_key: str = '') -> Dict[str, Any]:
 def web_diagnostics_text(album_key: str = '') -> str:
     payload = web_diagnostics_payload(album_key)
     lines = [
-        'Artwork Manager NAS diagnostics',
+        'Artwork Manager diagnostics',
         f"Generated: {payload.get('generated_at')}",
         f"Build: {WORKER_BUILD}",
         f"API: {WORKER_API}",
@@ -3093,7 +3093,7 @@ def web_import_image_bytes(payload: Dict[str, Any]) -> Tuple[bytes, str, str, st
             raise ValueError(f'Image upload could not be read: {exc}') from exc
     elif source_url:
         session = requests.Session()
-        session.headers.update({'User-Agent': f'ArtworkManagerNAS/{WORKER_BUILD}', 'Accept': 'image/*,*/*;q=0.8'})
+        session.headers.update({'User-Agent': f'ArtworkManager/{WORKER_BUILD}', 'Accept': 'image/*,*/*;q=0.8'})
         response = session.get(source_url, timeout=25)
         if response.status_code != 200 or not response.content:
             raise ValueError('Image URL could not be downloaded')
@@ -3192,7 +3192,7 @@ def web_cleanup_candidate_file(candidate: Dict[str, Any]) -> None:
 
 def web_deezer_candidates(album: Dict[str, Any], max_candidates: int, settings: Dict[str, Any]) -> List[Dict[str, Any]]:
     session = requests.Session()
-    session.headers.update({'User-Agent': f'ArtworkManagerNAS/{WORKER_BUILD}', 'Accept': 'application/json'})
+    session.headers.update({'User-Agent': f'ArtworkManager/{WORKER_BUILD}', 'Accept': 'application/json'})
     artist = album.get('search_artist') or album.get('artist') or ''
     title = album.get('search_album') or album.get('album') or ''
     term = quote_plus(' '.join(x for x in (artist, clean_album_name(title)) if x).strip())
@@ -3260,7 +3260,7 @@ def web_itunes_artwork_variants(url: str) -> List[Tuple[str, str]]:
 
 def web_itunes_candidates(album: Dict[str, Any], max_candidates: int, settings: Dict[str, Any]) -> List[Dict[str, Any]]:
     session = requests.Session()
-    session.headers.update({'User-Agent': f'ArtworkManagerNAS/{WORKER_BUILD}', 'Accept': 'application/json'})
+    session.headers.update({'User-Agent': f'ArtworkManager/{WORKER_BUILD}', 'Accept': 'application/json'})
     artist = album.get('search_artist') or album.get('artist') or ''
     title = album.get('search_album') or album.get('album') or ''
     term = quote_plus(' '.join(x for x in (artist, clean_album_name(title)) if x).strip())
@@ -3519,7 +3519,7 @@ def web_mb_release_candidates(
 
 def web_musicbrainz_candidates(album: Dict[str, Any], max_candidates: int, settings: Dict[str, Any]) -> List[Dict[str, Any]]:
     session = requests.Session()
-    session.headers.update({'User-Agent': f'ArtworkManagerNAS/{WORKER_BUILD} ( https://github.com/rikkidavids/artwork-manager-nas-worker )', 'Accept': 'application/json'})
+    session.headers.update({'User-Agent': f'ArtworkManager/{WORKER_BUILD} ( https://github.com/rikkidavids/artwork-manager )', 'Accept': 'application/json'})
     artist = album.get('search_artist') or album.get('artist') or ''
     title = album.get('search_album') or album.get('album') or ''
     year = album.get('year') or ''
@@ -3554,7 +3554,7 @@ def web_discogs_session(settings: Dict[str, Any]) -> requests.Session | None:
         return None
     session = requests.Session()
     session.headers.update({
-        'User-Agent': f'ArtworkManagerNAS/{WORKER_BUILD} +https://github.com/rikkidavids/artwork-manager-nas-worker',
+        'User-Agent': f'ArtworkManager/{WORKER_BUILD} +https://github.com/rikkidavids/artwork-manager',
         'Accept': 'application/json',
         'Authorization': f'Discogs token={token}',
     })
@@ -3673,7 +3673,7 @@ MB_UUID = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 
 def web_json_session() -> requests.Session:
     session = requests.Session()
-    session.headers.update({'User-Agent': f'ArtworkManagerNAS/{WORKER_BUILD} +https://github.com/rikkidavids/artwork-manager-nas-worker',
+    session.headers.update({'User-Agent': f'ArtworkManager/{WORKER_BUILD} +https://github.com/rikkidavids/artwork-manager',
                             'Accept': 'application/json'})
     return session
 
